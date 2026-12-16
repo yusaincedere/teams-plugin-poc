@@ -1,0 +1,9 @@
+# notes-api and notes-worker (same image, different command). Node 24 runs the TypeScript directly.
+FROM node:24-slim
+WORKDIR /app
+ENV NODE_ENV=production
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
+COPY server ./server
+USER node
+CMD ["node", "server/api.ts"]

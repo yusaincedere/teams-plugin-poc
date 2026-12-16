@@ -1,0 +1,78 @@
+# Production stack on one Linux GPU host. Scale with:
+#   docker compose up -d --scale api=2 --scale worker=2
+# For several GPU hosts, run engine + worker on each GPU host against the shared Postgres and Redis.
+name: notes
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: notes
+      POSTGRES_DB: notes
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    restart: unless-stopped
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "notes"], interval: 5s, retries: 10 }
+
+  redis:
+    # Audio jobs live here; persistence is off so audio never reaches disk.
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "2gb", "--maxmemory-policy", "noeviction"]
+    restart: unless-stopped
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 5s, retries: 10 }
+
+  engine:
+    # OpenAI-compatible faster-whisper server. Downloads the model on first use into the cache volume.
+    image: ghcr.io/speaches-ai/speaches:latest-cuda
+    volumes: [hf-cache:/home/ubuntu/.cache/huggingface/hub]
+    restart: unless-stopped
+    deploy:
+      resources:
+        reservations:
+          devices: [{ driver: nvidia, count: all, capabilities: [gpu] }]
+
+  api:
+    build: { context: .., dockerfile: deploy/Dockerfile.server }
+    command: ["node", "server/api.ts"]
+    environment: &common
+      NODE_ENV: production
+      DATABASE_URL: postgres://notes:${POSTGRES_PASSWORD}@postgres:5432/notes
+      REDIS_URL: redis://redis:6379
+      NOTES_HOST: 0.0.0.0
+      NOTES_PORT: "5180"
+      ENTRA_TENANT_ID: ${ENTRA_TENANT_ID:?set in .env}
+      ENTRA_CLIENT_ID: ${ENTRA_CLIENT_ID:?set in .env}
+      ENTRA_APP_URI: ${ENTRA_APP_URI:-}
+      NOTES_ADMINS: ${NOTES_ADMINS:-}
+      NOTES_LANGUAGE: ${NOTES_LANGUAGE:-tr}
+      RETENTION_DAYS: ${RETENTION_DAYS:-90}
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+      ENGINE_MODEL: ${ENGINE_MODEL:-turkish-sa-asr/bitig-large-v1.0-ct2}
+    # Only the api writes summaries, so only it gets the key.
+    env_file: [{ path: summary.env, required: false }]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    restart: unless-stopped
+
+  worker:
+    build: { context: .., dockerfile: deploy/Dockerfile.server }
+    command: ["node", "server/worker.ts"]
+    environment:
+      <<: *common
+      ENGINE_URL: http://engine:8000
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-4}
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      engine: { condition: service_started }
+    restart: unless-stopped
+
+  web:
+    build: { context: .., dockerfile: deploy/Dockerfile.web }
+    ports: ["8080:8080"]
+    depends_on: [api]
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  hf-cache:

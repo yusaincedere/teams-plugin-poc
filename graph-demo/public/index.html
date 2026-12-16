@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Teams Transkriptleri</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" type="module"></script>
+</head>
+<body>
+  <main class="notice" id="welcome" hidden>
+    <h1>Teams Transkriptleri</h1>
+    <p id="welcome-text"></p>
+    <p><a class="button" id="login" href="/auth/login">Microsoft ile giriş yap</a></p>
+  </main>
+  <div id="app" hidden>
+    <header>
+      <h1>Teams Transkriptleri</h1>
+      <p><span id="name"></span> <button id="logout">Çıkış</button></p>
+    </header>
+    <aside>
+      <form id="paste">
+        <label for="join">Toplantı bağlantısı</label>
+        <div><input id="join" type="url" required placeholder="https://teams.microsoft.com/…"><button>Getir</button></div>
+      </form>
+      <h2>Son 30 gün</h2>
+      <ul id="meetings"></ul>
+    </aside>
+    <main id="reader" aria-live="polite"></main>
+  </div>
+</body>
+</html>

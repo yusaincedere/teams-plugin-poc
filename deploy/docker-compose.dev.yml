@@ -1,0 +1,18 @@
+# Local development dependencies only: Postgres and Redis.
+# Redis keeps audio jobs in memory only: snapshots and append-only file are off.
+name: notes-dev
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: notes
+      POSTGRES_PASSWORD: notes-dev
+      POSTGRES_DB: notes
+    ports: ["127.0.0.1:5433:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports: ["127.0.0.1:6380:6379"]
+volumes:
+  pgdata:

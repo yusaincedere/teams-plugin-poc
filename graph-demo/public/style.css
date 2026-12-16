@@ -1,0 +1,62 @@
+/* Same colours, type and layout as the Teams app (src/notes/notes.css): the two demos read as one product. */
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#fff, #1f1f1f); --side: light-dark(#f4f6f7, #262728); --field: light-dark(#fff, #2d2f30);
+  --ink: light-dark(#17212b, #f0f2f3); --muted: light-dark(#5a6772, #a6afb5); --line: light-dark(#dce2e6, #3a3d3f); --hover: light-dark(#e9edf0, #333638);
+  --accent: light-dark(#0b6478, #74cadb); --on-accent: light-dark(#fff, #06262e); --error: light-dark(#c62f3b, #f0606b); --error-soft: light-dark(#fcedee, #3b2426);
+  --s0: light-dark(#0f7f97, #4fb6cb); --s1: light-dark(#c9741a, #e79a4b); --s2: light-dark(#7a5bc4, #a88df0); --s3: light-dark(#3f8a3a, #74bd6d); --s4: light-dark(#c2447e, #e97bab); --s5: light-dark(#5c6f80, #93a4b2);
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif; }
+h1, h2, p { margin: 0; }
+button, input, select { font: inherit; color: inherit; }
+button, .button { min-height: 32px; padding: 5px 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--field); font-weight: 600; cursor: pointer; }
+button:hover { background: var(--hover); }
+.button { display: inline-block; padding: 8px 18px; border-color: var(--accent); background: var(--accent); color: var(--on-accent); text-decoration: none; }
+input, select { min-height: 34px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--field); }
+input::placeholder { color: var(--muted); opacity: 1; }
+a { color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.muted { color: var(--muted); }
+.error { padding: 8px 12px; border-radius: 6px; background: var(--error-soft); border-left: 3px solid var(--error); overflow-wrap: anywhere; }
+
+.notice { max-width: 32rem; margin: 18vh auto 0; padding: 0 24px; display: grid; gap: 16px; overflow-wrap: anywhere; }
+.notice h1 { font-size: 26px; line-height: 1.25; letter-spacing: -.01em; }
+
+#app { display: grid; grid-template: auto minmax(0, 1fr) / minmax(280px, 360px) minmax(0, 1fr); height: 100vh; }
+header { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; gap: 16px; min-height: 48px; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+header h1 { font-size: 17px; font-weight: 600; }
+header p { display: flex; align-items: center; gap: 12px; color: var(--muted); }
+aside { overflow: auto; padding: 12px 8px 16px; border-right: 1px solid var(--line); background: var(--side); }
+aside h2 { margin: 16px 8px 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
+#paste { padding: 0 4px; }
+#paste label { font-size: 13px; color: var(--muted); }
+#paste div { display: flex; gap: 6px; margin-top: 4px; }
+#paste input { flex: 1; min-width: 0; }
+#meetings { list-style: none; margin: 0; padding: 0; }
+#meetings > li:not(:has(button)) { margin: 8px; }
+#meetings button { display: grid; width: 100%; padding: 10px 8px; border: 0; background: none; font-weight: 400; text-align: left; overflow-wrap: anywhere; }
+#meetings button:hover { background: var(--hover); }
+#meetings button[aria-current] { background: var(--bg); box-shadow: 0 0 0 1px var(--line); }
+#meetings b { font-weight: 600; }
+#meetings span { font-size: 13px; color: var(--muted); }
+
+#reader { overflow: auto; padding: 24px 32px 64px; }
+#reader > * { max-width: 46rem; }
+#reader h2 { font-size: 22px; font-weight: 600; line-height: 1.25; letter-spacing: -.01em; margin-bottom: 4px; }
+#reader .error { margin-top: 12px; }
+#reader article { display: grid; gap: 2px; margin-top: 16px; }
+#reader article div { display: flex; align-items: baseline; gap: 10px; overflow-wrap: anywhere; }
+#reader article b { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; }
+#reader article b::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--who, var(--s0)); flex: none; }
+.s0 { --who: var(--s0); } .s1 { --who: var(--s1); } .s2 { --who: var(--s2); } .s3 { --who: var(--s3); } .s4 { --who: var(--s4); } .s5 { --who: var(--s5); }
+#reader article p { padding-left: 16px; font-size: 15px; line-height: 1.55; overflow-wrap: anywhere; }
+time { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+@media (max-width: 760px) {
+  #app { display: block; height: auto; }
+  aside { border-right: 0; border-bottom: 1px solid var(--line); }
+  #meetings { max-height: 40vh; overflow: auto; }
+  #reader { padding: 16px 16px 40px; }
+}

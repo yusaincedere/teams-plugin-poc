@@ -1,0 +1,36 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/teams/v1.31/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.31",
+  "version": "1.0.0",
+  "id": "SET_BY_PACKAGE_SCRIPT",
+  "developer": {
+    "name": "Teams Tab Lab",
+    "websiteUrl": "https://localhost:5173/",
+    "privacyUrl": "https://localhost:5173/privacy.html",
+    "termsOfUseUrl": "https://localhost:5173/terms.html"
+  },
+  "name": {
+    "short": "Teams Tab Lab",
+    "full": "Teams Tab Feasibility Lab"
+  },
+  "description": {
+    "short": "Inspect Teams tab context and test browser media capabilities.",
+    "full": "A local diagnostic tab for consenting participants in independent synthetic Microsoft Teams test meetings."
+  },
+  "icons": { "outline": "outline.png", "color": "color.png" },
+  "accentColor": "#423BB0",
+  "staticTabs": [{
+    "entityId": "teams-tab-lab-personal",
+    "name": "Tab Lab",
+    "contentUrl": "https://localhost:5173/teams/personal",
+    "websiteUrl": "https://localhost:5173/teams/personal",
+    "scopes": ["personal"]
+  }],
+  "configurableTabs": [{
+    "configurationUrl": "https://localhost:5173/teams/configure",
+    "canUpdateConfiguration": false,
+    "scopes": ["groupChat"],
+    "context": ["meetingChatTab", "meetingDetailsTab", "meetingSidePanel"]
+  }],
+  "validDomains": ["localhost"]
+}
