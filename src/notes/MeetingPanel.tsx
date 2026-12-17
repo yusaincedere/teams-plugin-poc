@@ -8,7 +8,8 @@ import { MicStreamer, micErrorText, type DetectMode, type MicPhase } from './mic
 import { Reader } from './Reader';
 import { signalErrorText } from './speaking';
 import { teamsSpeaking } from './teamsSpeaking';
-import { startStream, stopStream, streamErrorText } from './teamsStream';
+import { streamErrorText } from './streamError';
+import { startStream, stopStream } from './teamsStream';
 import { Row, speakersOf, STATUS_LABEL, Transcript, Who } from './ui';
 
 const LAG_WARN_MS = 20_000;

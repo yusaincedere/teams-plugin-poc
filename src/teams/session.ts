@@ -46,7 +46,7 @@ export function onSpeakingChange(handler: Parameters<Sdk['meeting']['registerSpe
 /** Streaming the meeting's sound and picture to a server; needs supportsStreaming in the app package. Meeting panels only. */
 export function liveStreaming() {
   const { meeting } = teams();
-  return { start: meeting.requestStartLiveStreaming, stop: meeting.requestStopLiveStreaming };
+  return { start: meeting.requestStartLiveStreaming, stop: meeting.requestStopLiveStreaming, state: meeting.getLiveStreamState };
 }
 
 export function supported(check: () => boolean) {
