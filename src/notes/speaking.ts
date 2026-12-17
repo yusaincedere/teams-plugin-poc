@@ -87,3 +87,8 @@ export class SpeakingGate<T> {
 
 /** What the voice meter shows: nothing while the sound would be dropped anyway. */
 export const meterLevel = (level: number, paused: boolean, teams?: SpeakingState) => (paused || (teams && !teams.speaking) ? 0 : level);
+
+/** Teams' code 1000 means the app was never granted its permissions in this meeting; only adding it again asks for them. */
+export const signalErrorText = (error: string) => /^1000\b/.test(error)
+  ? 'Uygulamanın bu toplantıda izni yok, bu yüzden konuşmanız yazılmıyor. Uygulamayı toplantıdan kaldırıp yeniden ekleyin ve izinleri onaylayın.'
+  : 'Teams mikrofon durumunu bildirmiyor, bu yüzden konuşmanız yazılmıyor. Paneli kapatıp yeniden açın.';

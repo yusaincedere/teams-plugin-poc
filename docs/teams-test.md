@@ -71,6 +71,10 @@ Inside a live meeting the panel sends only speech that Teams itself reports (`re
 
 The title comes from Teams (`meeting.getMeetingDetails`) and needs the media package 1.4.0 or later (`OnlineMeeting.ReadBasic.Chat`). TeamsJS marks this call as internal, so Microsoft may change it without notice. Without a title the recording still starts, as "Adsız toplantı", and the starter can rename it once it has ended.
 
+### If the app has no permission in the meeting
+
+Teams answers `1000 … is missing required RSC permission`, and the title stays "Adsız toplantı". Permissions belong to each meeting and are asked for when the app is added to it. Seen on 2026-12-17 in a new meeting after the package changed. Remove the app from the meeting and add it again; reopening the panel doesn't help.
+
 ### If mute isn't followed
 
 Teams opens its own listener on the microphone for the panel and keeps it until about 10 seconds after the panel closes. On 2026-12-16 one that was opened in the second the call was joined ignored mute for its whole life (22:52:56 to 22:58:11); every listener opened later followed it. The panel therefore asks for it only once a recording needs it, and never in its first 6 seconds. If it still happens, close the panel, **wait 15 seconds**, and open it again.

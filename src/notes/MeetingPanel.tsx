@@ -5,6 +5,7 @@ import { clock, dayLabel, elapsed } from './format';
 import { signInError, type Identity } from './identity';
 import { MicStreamer, micErrorText, type DetectMode, type MicPhase } from './mic';
 import { Reader } from './Reader';
+import { signalErrorText } from './speaking';
 import { teamsSpeaking } from './teamsSpeaking';
 import { Row, speakersOf, STATUS_LABEL, Transcript, Who } from './ui';
 
@@ -153,7 +154,7 @@ export function MeetingPanel({ api, identity, me, onDetectMode }: { api: Api; id
 
       {recording && current.youJoined && <div className="n-mic">
         {micError ? <p className="n-alert">{micError}</p>
-          : followsMute && teams.status === 'error' ? <p className="n-alert">Teams mikrofon durumunu bildirmiyor, bu yüzden konuşmanız yazılmıyor. Paneli kapatıp yeniden açın.</p>
+          : followsMute && teams.status === 'error' ? <p className="n-alert">{signalErrorText(teams.error)}</p>
           : <><div className="n-level" aria-hidden="true"><span style={{ transform: `scaleX(${Math.min(1, level * 4)})` }} /></div><p className="n-small n-muted">{micText}</p></>}
         {uploadFailures > 0 && <p className="n-small n-muted">{uploadFailures} konuşma parçası gönderilemedi.</p>}
       </div>}

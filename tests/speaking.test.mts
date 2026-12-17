@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { meterLevel, onceSettled, SpeakingGate, SpeakingSignal } from '../src/notes/speaking.ts';
+import { meterLevel, onceSettled, signalErrorText, SpeakingGate, SpeakingSignal } from '../src/notes/speaking.ts';
 
 /** Feeds one frame every 100 ms and returns the capture times that were let through. */
 function run(untilMs: number, signal: Record<number, boolean>, flush = true) {
@@ -93,4 +93,11 @@ test('a panel that has been open for a while asks at once, and a late refusal is
   refused.subscribe(() => undefined);
   await new Promise((r) => setTimeout(r, 30));
   assert.deepEqual([refused.state.status, refused.state.error], ['error', '0 unsupported']);
+});
+
+test('a missing Teams permission asks to add the app again, because reopening the panel cannot help', () => {
+  const missing = signalErrorText("1000 App with ID: 'x' is missing required RSC permission.");
+  assert.match(missing, /izni yok/);
+  assert.doesNotMatch(missing, /yeniden açın/);
+  assert.match(signalErrorText('500 internal'), /kapatıp yeniden açın/);
 });

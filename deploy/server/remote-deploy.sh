@@ -2,6 +2,7 @@
 # Updates this server to a given commit and rolls back if the new version isn't healthy. Same method as Ocak.
 #   remote-deploy.sh <40-character commit SHA>
 # As a forced command in authorized_keys the SHA arrives in $SSH_ORIGINAL_COMMAND, and the key can run nothing else.
+# The line ANTHROPIC_API_KEY=... may be piped in; it goes into summary.env and is never printed.
 set -euo pipefail
 
 # main() is read completely before it runs, so the script can update its own file.
@@ -10,6 +11,7 @@ main() {
   if [[ ! $sha =~ ^[0-9a-f]{40}$ ]]; then echo "Usage: remote-deploy.sh <40-character commit SHA>" >&2; exit 2; fi
   cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.."
   [[ -f deploy/server/.env ]] || { echo "Missing deploy/server/.env - run setup.sh first" >&2; exit 1; }
+  apply_key
 
   git fetch --quiet origin main
   git merge-base --is-ancestor "$sha" origin/main || { echo "Refusing to deploy $sha: it is not on origin/main" >&2; exit 1; }
@@ -25,8 +27,27 @@ main() {
   exit 1
 }
 
+# Without a key on GitHub the server keeps the one it has.
+apply_key() {
+  [[ -t 0 ]] && return 0 # run by hand in a terminal
+  local line file=deploy/server/summary.env rest
+  while IFS= read -r -t 5 line || [[ -n $line ]]; do
+    [[ $line == ANTHROPIC_API_KEY=?* ]] || continue
+    if [[ ${#line} -lt 45 || ${#line} -gt 320 || ! $line =~ ^ANTHROPIC_API_KEY=sk-ant-[A-Za-z0-9_-]+$ ]]; then
+      echo "Ignoring ANTHROPIC_API_KEY: it doesn't look like a Claude API key" >&2
+      continue
+    fi
+    rest=$(grep -v '^ANTHROPIC_API_KEY=' "$file" 2>/dev/null || true)
+    (umask 077; printf '%s\n' ${rest:+"$rest"} "$line" >"$file.new")
+    mv "$file.new" "$file"
+    echo "Stored ANTHROPIC_API_KEY"
+  done
+}
+
 up_and_healthy() {
   docker compose -f deploy/server/docker-compose.yml up -d --build || return 1
+  # nginx looks up the api's address only when it starts.
+  docker compose -f deploy/server/docker-compose.yml restart web || return 1
   local port
   port=$(sed -n 's/^NOTES_WEB_PORT=//p' deploy/server/.env | tail -1)
   for _ in $(seq 1 30); do
