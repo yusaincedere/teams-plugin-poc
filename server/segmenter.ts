@@ -1,17 +1,25 @@
 // Turns per-frame speech probabilities from Silero VAD into utterances. Pure logic:
-// the microphone code feeds it 512-sample frames (32 ms at 16 kHz) and their probability.
-import { toPcm16 } from './chunker.ts';
+// the microphone code (src/notes/mic.ts) and the meeting listener (listener.ts) feed it 512-sample frames
+// (32 ms at 16 kHz) and their probability.
 
 export const FRAME = 512;
 const FRAME_MS = (FRAME / 16_000) * 1000;
 /** How far back from the length limit to look for a pause to cut at. */
 const CUT_SEARCH_FRAMES = Math.round(5_000 / FRAME_MS);
 
+export function toPcm16(frames: Float32Array[]) {
+  const total = frames.reduce((n, f) => n + f.length, 0);
+  const out = new Int16Array(total);
+  let i = 0;
+  for (const frame of frames) for (const v of frame) out[i++] = Math.max(-32768, Math.min(32767, Math.round(v * 32767)));
+  return out;
+}
+
 export interface SegmenterOptions { positive: number; negative: number; redemptionMs: number; preSpeechPadMs: number; minSpeechMs: number; maxMs: number }
 const defaults: SegmenterOptions = { positive: 0.5, negative: 0.35, redemptionMs: 500, preSpeechPadMs: 300, minSpeechMs: 250, maxMs: 20_000 };
 
 export class Segmenter {
-  private emit: (pcm: Int16Array, rms: number) => void;
+  private emit: (pcm: Int16Array, rms: number, behindMs: number) => void;
   private redemptionFrames: number;
   private padFrames: number;
   private minFrames: number;
@@ -25,7 +33,8 @@ export class Segmenter {
   private speechFrames = 0;
   private quietFrames = 0;
 
-  constructor(emit: (pcm: Int16Array, rms: number) => void, options: Partial<SegmenterOptions> = {}) {
+  /** `behindMs`: how long ago the utterance ended, counted in the sound given so far. */
+  constructor(emit: (pcm: Int16Array, rms: number, behindMs: number) => void, options: Partial<SegmenterOptions> = {}) {
     const o = { ...defaults, ...options };
     this.emit = emit;
     this.positive = o.positive;
@@ -66,7 +75,7 @@ export class Segmenter {
     const rest = this.frames.slice(at + 1);
     const restProbs = this.probs.slice(at + 1);
     this.frames = this.frames.slice(0, at + 1);
-    this.send();
+    this.send(rest.length * FRAME_MS);
     this.frames = rest;
     this.probs = restProbs;
     this.speechFrames = restProbs.filter((p) => p >= this.positive).length; // the next part counts its own speech
@@ -87,11 +96,11 @@ export class Segmenter {
     this.quietFrames = 0;
   }
 
-  private send() {
+  private send(behindMs = 0) {
     if (!this.frames.length) return;
     let sum = 0;
     let count = 0;
     for (const f of this.frames) for (const v of f) { sum += v * v; count++; }
-    this.emit(toPcm16(this.frames), Math.sqrt(sum / count));
+    this.emit(toPcm16(this.frames), Math.sqrt(sum / count), behindMs);
   }
 }

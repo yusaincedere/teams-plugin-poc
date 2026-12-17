@@ -4,7 +4,8 @@ import {
   checkUtterance, controlSession, encodeWav, isSettled, joinSession, leaveSession, newSession, NotesError, rms,
   STOP_GRACE_MS, transcriptText, utteranceOffsetMs, type Session,
 } from '../server/notesCore.ts';
-import { Chunker, RATE, toPcm16 } from '../src/notes/chunker.ts';
+import { toPcm16 } from '../server/segmenter.ts';
+import { Chunker, RATE } from '../src/notes/chunker.ts';
 
 const host = 'host-key-0001';
 const guest = 'guest-key-0002';

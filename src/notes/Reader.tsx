@@ -63,7 +63,7 @@ export function Reader({ api, me, id, terms = [], version = 0, onBack, onChanged
       <Ribbon tall slices={ribbon(segments, length, 120)} />
       <div className="n-people">{names.map((name, i) => {
         const ms = segments.reduce((n, s) => n + (s.speaker === i ? s.durationMs : 0), 0);
-        return <span key={name}><Who name={name} index={i} /> <span className="n-muted n-small">{ms ? `${duration(ms)} konuştu` : 'konuşmadı'}</span></span>;
+        return <span key={name}>{name && <Who name={name} index={i} />} <span className="n-muted n-small">{ms ? `${duration(ms)} ${name ? 'konuştu' : 'konuşma'}` : name ? 'konuşmadı' : 'Konuşma yok'}{!name && ' (Teams sesi, adlar yok)'}</span></span>;
       })}</div>
     </div>
     <div className="n-tabs" role="tablist">

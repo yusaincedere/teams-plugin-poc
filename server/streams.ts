@@ -1,20 +1,21 @@
-// Receives meetings that Teams streams to this server (requestStartLiveStreaming in the panel) and answers one question:
-// was this sentence heard in the meeting? The sound is decoded, reduced to band levels and dropped; it is never saved,
-// sent on or transcribed. Streams live in this process, so a meeting's panels must reach the instance that has its stream.
+// Receives meetings that Teams streams to this server (requestStartLiveStreaming in the panel) and hands over the sentences
+// said in them. The sound is everyone who is unmuted, mixed, without names; it stays in memory and is never saved.
+// Streams live in this process, so a meeting's panels must reach the instance that has its stream.
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
 import { createSecureContext, TLSSocket } from 'node:tls';
 import type { Redis } from 'ioredis';
-import { MeetingSound } from './meetingSound.ts';
+import { createListener, serverVad, type Listener } from './listener.ts';
 import { receive, type Sink } from './rtmp.ts';
+import type { Vad } from './vad.ts';
 
 /** Until when a recording's key works, at most. */
 const KEY_MS = 12 * 3600_000;
 /** No sound for this long means the stream is gone, whatever the connection says. */
 const STALE_MS = 20_000;
-/** Other people's last sentences are still being checked for a moment after the recording ends. */
+/** The last words arrive a moment after the recording ends. */
 const LINGER_MS = 10_000;
 const MAX_CONNECTIONS = 30;
 
@@ -38,22 +39,25 @@ export const ffmpeg: Decode = (onPcm, onEnd) => {
   return { write: (adts) => { if (child.stdin.writable) child.stdin.write(adts); }, end: () => { child.stdin.end(); setTimeout(() => child.kill('SIGKILL'), 2000).unref(); } };
 };
 
-interface Live { sound: MeetingSound; hangUp: () => void; live: boolean }
+interface Live { listener: Listener; hangUp: () => void; heardAt: number }
 
 export interface StreamOptions {
   redis: Redis; keyPrefix: string;
   /** Where Teams sends the meeting, e.g. rtmps://notes.example.com:1935/live. */
   url: string;
-  /** Whether this recording still wants its meeting's sound; `endedAt` while the last sentences are checked. */
-  wanted: (sessionId: string) => Promise<{ wanted: boolean; endedAt?: number }>;
+  /** Whether this recording still wants its meeting's sound; `endedAt` while its last words arrive. */
+  wanted: (sessionId: string) => Promise<{ wanted: boolean; paused?: boolean; endedAt?: number }>;
+  /** Something said in the meeting, and when it ended. */
+  onSentence: (sessionId: string, pcm: Int16Array, endedAt: number) => void;
   /** Sound started or stopped arriving for this recording. */
   onChange: (sessionId: string) => void;
   decode?: Decode;
+  detect?: () => Promise<Vad>;
   /** PEM files; with them the same port also accepts encrypted connections. */
   tls?: { cert: string; key: string };
 }
 
-export function createStreams({ redis, keyPrefix, url, wanted, onChange, decode = ffmpeg, tls }: StreamOptions) {
+export function createStreams({ redis, keyPrefix, url, wanted, onSentence, onChange, decode = ffmpeg, detect = serverVad, tls }: StreamOptions) {
   const live = new Map<string, Live>();
   const log = (event: string, more: object = {}) => { console.log(JSON.stringify({ stream: event, ...more })); };
   const keyName = (key: string) => `${keyPrefix}stream:${key}`;
@@ -65,14 +69,19 @@ export function createStreams({ redis, keyPrefix, url, wanted, onChange, decode 
     const state = await wanted(id);
     if (!state.wanted || state.endedAt) return undefined;
     live.get(id)?.hangUp(); // Teams connected again
-    const sound = new MeetingSound();
-    const entry: Live = { sound, hangUp: () => undefined, live: false };
-    const decoder = decode((pcm) => { sound.push(pcm); if (!entry.live) { entry.live = true; log('sound arriving', { recording: id.slice(0, 8) }); onChange(id); } }, () => entry.hangUp());
+    const listener = createListener(detect(), !state.paused, (pcm, endedAt) => onSentence(id, pcm, endedAt), (error) => { log('speech detector failed', { reason: error.message }); entry.hangUp(); });
+    const entry: Live = { listener, hangUp: () => undefined, heardAt: 0 };
+    const decoder = decode((pcm) => {
+      const first = !entry.heardAt;
+      entry.heardAt = Date.now();
+      listener.push(pcm);
+      if (first) { log('sound arriving', { recording: id.slice(0, 8) }); onChange(id); }
+    }, () => { entry.hangUp(); void listener.close(); });
     live.set(id, entry);
     log('connected', { recording: id.slice(0, 8) });
     return {
       opened: (hangUp) => { entry.hangUp = hangUp; },
-      sound: (adts, streamMs, rate) => { sound.frame(streamMs, rate); decoder.write(adts); },
+      sound: (adts) => decoder.write(adts),
       closed: () => {
         decoder.end();
         log('ended', { recording: id.slice(0, 8) });
@@ -121,11 +130,10 @@ export function createStreams({ redis, keyPrefix, url, wanted, onChange, decode 
       await redis.set(keyName(key), sessionId, 'PX', KEY_MS);
       return { url, key };
     },
-    /** The meeting's sound, if Teams is sending it right now. */
-    sound(sessionId: string) {
-      const entry = live.get(sessionId);
-      return entry?.live && Date.now() - (entry.sound.latest ?? 0) < STALE_MS ? entry.sound : undefined;
-    },
+    /** Whether Teams is sending this meeting's sound right now. */
+    live: (sessionId: string) => Date.now() - (live.get(sessionId)?.heardAt ?? 0) < STALE_MS,
+    /** The recording was paused, resumed or ended. */
+    setOpen(sessionId: string, open: boolean) { live.get(sessionId)?.listener.setOpen(open); },
     close() {
       clearInterval(tidy);
       for (const entry of live.values()) entry.hangUp();

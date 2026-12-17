@@ -170,3 +170,20 @@ test('a long e-mail draft is cut between letters, so it still opens', () => {
   assert.ok(url.length <= 1900);
   assert.match(decodeURIComponent(url), /…$/);
 });
+
+test('without names nobody is guessed, and paragraphs stay short', async () => {
+  const line = (at: number, text: string) => ({ speaker: '', offsetMs: at * 1000, durationMs: 4000, text });
+  const segments = [line(0, 'Geçişi konuşalım.'), line(5, 'Ben hazırlarım.'), line(12, 'Olur.'), ...Array.from({ length: 8 }, (_, i) => line(40 + i * 5, `uzun ${i}`))];
+  assert.deepEqual(turnsOf(segments).map((t) => t.length), [2, 1, 6, 2]);
+
+  reply = { text: JSON.stringify({ conversation: [{ turn: 1, text: 'Geçişi konuşalım. Ben hazırlarım.' }], ...content }) };
+  const { content: written } = await write({ ...input, segments });
+  assert.match(JSON.stringify(sent!.body.messages), /#1 \[00:00\] Geçişi konuşalım\. Ben hazırlarım\./);
+  assert.match(sent!.body.system, /konuşmacı adları yok/);
+  assert.doesNotMatch(sent!.body.system, /onay verenlerin sözleri|satırın konuşmacısıdır/);
+  assert.match(summaryText('Plan', written), /Konuşma\nGeçişi konuşalım/);
+
+  await write(input);
+  assert.match(sent!.body.system, /onay verenlerin sözleri/);
+  assert.doesNotMatch(sent!.body.system, /konuşmacı adları yok/);
+});

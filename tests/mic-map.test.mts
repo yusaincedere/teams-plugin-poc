@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { judgeWith, MicMap, SETTLE_MS } from '../src/notes/micMap.ts';
-import { FRAME, Segmenter } from '../src/notes/segmenter.ts';
+import { FRAME, Segmenter } from '../server/segmenter.ts';
 import { SpeakingGate } from '../src/notes/speaking.ts';
 import { others, parseReport, type StoredVoice } from '../server/voices.ts';
 

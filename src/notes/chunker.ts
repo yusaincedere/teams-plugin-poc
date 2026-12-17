@@ -1,17 +1,11 @@
 // Splits a live 16 kHz mono stream into chunks at natural pauses, so words are
 // not cut in half. Pure logic; the microphone code feeds it Float32 frames.
+import { toPcm16 } from '../../server/segmenter.ts';
+
 export const RATE = 16_000;
 
 export interface ChunkerOptions { minSeconds: number; maxSeconds: number; quietMs: number; quietRms: number }
 const defaults: ChunkerOptions = { minSeconds: 4, maxSeconds: 15, quietMs: 400, quietRms: 0.01 };
-
-export function toPcm16(frames: Float32Array[]) {
-  const total = frames.reduce((n, f) => n + f.length, 0);
-  const out = new Int16Array(total);
-  let i = 0;
-  for (const frame of frames) for (const v of frame) out[i++] = Math.max(-32768, Math.min(32767, Math.round(v * 32767)));
-  return out;
-}
 
 export function rmsOf(frame: Float32Array) {
   let sum = 0;

@@ -22,5 +22,5 @@ export const stopStream = () => ask('stop', (done) => liveStreaming().stop(done)
 
 export function streamErrorText(error: unknown) {
   const code = error instanceof StreamError && error.code ? ` (Teams kodu: ${error.code})` : '';
-  return `Teams sesi başlatılamadı${code}. Bunu yalnızca toplantıyı düzenleyen kişi, Teams'in sorusuna izin vererek başlatabilir. Kayıt yalnızca mikrofonla sürüyor.`;
+  return `Teams sesi başlatılamadı${code}. Bunu yalnızca toplantıyı düzenleyen kişi, Teams'in sorusuna izin vererek başlatabilir. Ses gelmeden hiçbir konuşma yazılmaz.`;
 }

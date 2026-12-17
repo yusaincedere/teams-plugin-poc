@@ -176,7 +176,7 @@ export function createRepo(pool: pg.Pool) {
       ]);
       return rows.map((r) => {
         const session = toSession(r, people.rows.filter((p) => p.session_id === r.id));
-        const speakers = [...new Set(session.participants.map((p) => p.name))];
+        const speakers = session.teamsSound ? [] : [...new Set(session.participants.map((p) => p.name))];
         const segments = spoken.rows.filter((g) => g.session_id === r.id).map((g) => {
           if (!speakers.includes(g.speaker as string)) speakers.push(g.speaker as string);
           return { speaker: speakers.indexOf(g.speaker as string), offsetMs: Number(g.offset_ms), durationMs: Number(g.duration_ms) };
@@ -267,7 +267,7 @@ export function createRepo(pool: pg.Pool) {
 
     /**
      * Ends recordings that nobody who accepted has had open for `idleMs`, as of the last sign of them; returns the meeting keys that changed.
-     * People only looking on do not count: nothing is being recorded for them.
+     * People only looking on do not count, as nothing is recorded for them, unless the meeting's own sound is being written.
      */
     async closeAbandoned(idleMs: number, now = new Date()) {
       const { rows } = await pool.query(
@@ -275,7 +275,8 @@ export function createRepo(pool: pg.Pool) {
          FROM (SELECT id, GREATEST(started_at, paused_at,
              (SELECT max(created_at) FROM segments g WHERE g.session_id = sessions.id),
              (SELECT max(GREATEST(consented_at, left_at)) FROM participants p WHERE p.session_id = sessions.id),
-             (SELECT max(a.seen_at) FROM attendees a JOIN participants p USING (session_id, user_key) WHERE a.session_id = sessions.id AND p.left_at IS NULL)) AS last_at
+             (SELECT max(a.seen_at) FROM attendees a LEFT JOIN participants p ON p.session_id = a.session_id AND p.user_key = a.user_key
+               WHERE a.session_id = sessions.id AND (sessions.teams_sound OR (p.user_key IS NOT NULL AND p.left_at IS NULL)))) AS last_at
            FROM sessions WHERE status IN ('recording', 'paused')) a
          WHERE a.id = s.id AND a.last_at < $1 RETURNING s.meeting_key`, [new Date(now.getTime() - idleMs)]);
       return rows.map((r) => r.meeting_key as string);

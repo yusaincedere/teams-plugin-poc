@@ -27,7 +27,7 @@ export interface Session {
   participants: Participant[];
   pendingChunks: number;
   failedChunks: number;
-  /** Sentences only count when Teams' own sound of the meeting has them too (meetingSound.ts). */
+  /** Written from the meeting's own sound, which Teams streams here (streams.ts): everyone's words, no names, no microphones. */
   teamsSound: boolean;
 }
 
@@ -60,6 +60,7 @@ export function newSession(input: Record<string, unknown>, at: Date, id: string)
 
 export function joinSession(session: Session, input: Record<string, unknown>, at: Date) {
   if (session.status === 'done' || session.status === 'processing') throw new NotesError(409, 'Session has ended.');
+  if (session.teamsSound) throw new NotesError(409, "This recording doesn't use microphones.");
   if (input.consent !== true) throw new NotesError(400, 'Consent is required.');
   const userKey = key(input.userKey);
   const name = clean(input.name, 80) || 'Katılımcı';
@@ -93,6 +94,7 @@ export function controlSession(session: Session, action: unknown, userKey: unkno
 
 /** Validates an utterance upload; returns the participant it belongs to. */
 export function checkUtterance(session: Session, userKey: string, samples: number, at: Date) {
+  if (session.teamsSound) throw new NotesError(409, "This recording doesn't use microphones.");
   const inGrace = session.status === 'processing' && at.getTime() - Date.parse(session.endedAt ?? '') < STOP_GRACE_MS;
   if (session.status !== 'recording' && !inGrace) throw new NotesError(409, 'Not recording.');
   const participant = session.participants.find((p) => p.userKey === userKey && !p.leftAt);
@@ -104,6 +106,15 @@ export function checkUtterance(session: Session, userKey: string, samples: numbe
 /** Offset on the shared meeting clock: arrival time minus the utterance's own length and paused time. */
 export function utteranceOffsetMs(session: Session, at: Date, durationMs: number) {
   return Math.max(0, at.getTime() - Date.parse(session.startedAt) - session.pausedMs - durationMs);
+}
+
+/** Where a sentence from the meeting's own sound belongs, or undefined if it was said while nothing was recorded. */
+export function meetingSentenceOffset(session: Session, endedAt: number, durationMs: number, at: Date) {
+  const stopped = session.pausedAt ?? session.endedAt;
+  const until = stopped ? Date.parse(stopped) : Infinity;
+  if (session.status === 'done' || endedAt - durationMs >= until) return undefined;
+  if (session.status === 'processing' && at.getTime() - until >= STOP_GRACE_MS) return undefined;
+  return utteranceOffsetMs(session, new Date(Math.min(endedAt, until)), durationMs);
 }
 
 /** A stopped session is done once the grace period passed and every utterance is transcribed. */
@@ -140,8 +151,8 @@ export function transcriptText(session: Session, segments: Array<{ speaker: stri
   return [
     session.title,
     `Başlangıç: ${session.startedAt}${session.endedAt ? ` · Bitiş: ${session.endedAt}` : ''}`,
-    `Onay veren katılımcılar: ${session.participants.map((p) => p.name).join(', ')}`,
+    session.teamsSound ? 'Toplantının kendi sesinden yazıldı, konuşan adları yok.' : `Onay veren katılımcılar: ${session.participants.map((p) => p.name).join(', ')}`,
     '',
-    ...segments.map((s) => `[${stamp(s.offsetMs)}] ${s.speaker}: ${s.text}`),
+    ...segments.map((s) => `[${stamp(s.offsetMs)}] ${s.speaker ? `${s.speaker}: ` : ''}${s.text}`),
   ].join('\n');
 }

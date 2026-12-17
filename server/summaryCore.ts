@@ -1,7 +1,7 @@
 // The shape of a meeting summary, shared by the notes API and the tab (src/notes). No I/O.
 
 export interface SummaryAction { task: string; owner: string; due: string }
-/** What someone said, corrected and tidied up. Who and when come from the recording. */
+/** What someone said, corrected and tidied up. Who and when come from the recording; `speaker` is empty when it doesn't know. */
 export interface SpokenTurn { speaker: string; offsetMs: number; text: string }
 export interface SummaryContent {
   overview: string;
@@ -31,12 +31,17 @@ export const SUMMARY_SCHEMA = object(SUMMARY_FIELDS);
 /** The corrected conversation comes first, so the summary is written from it. */
 export const CONVERSATION_SCHEMA = object({ conversation: list(object({ turn: { type: 'integer' }, text })), ...SUMMARY_FIELDS });
 
+/** Without names, only lines this close together, up to this long, read as one paragraph: the next may be someone else. */
+const NAMELESS = { gapMs: 1500, maxMs: 30_000 };
+
 /** Lines by one person without a long pause in between read as one turn. */
 export function turnsOf<T extends { speaker: string; offsetMs: number; durationMs: number }>(segments: T[]) {
   const turns: T[][] = [];
   for (const s of segments) {
     const last = turns.at(-1)?.at(-1);
-    if (last && last.speaker === s.speaker && s.offsetMs - last.offsetMs - last.durationMs < 20_000) turns.at(-1)!.push(s);
+    const gap = last ? s.offsetMs - last.offsetMs - last.durationMs : Infinity;
+    const goesOn = s.speaker ? last?.speaker === s.speaker && gap < 20_000 : gap < NAMELESS.gapMs && s.offsetMs + s.durationMs - turns.at(-1)![0].offsetMs <= NAMELESS.maxMs;
+    if (goesOn) turns.at(-1)!.push(s);
     else turns.push([s]);
   }
   return turns;
@@ -75,7 +80,7 @@ export function summaryText(title: string, s: SummaryContent) {
     ...bullets('Yapılacaklar', s.actions.map((a) => { const who = [a.owner, a.due].filter(Boolean).join(', '); return who ? `${a.task} (${who})` : a.task; })),
     ...s.topics.flatMap((t) => bullets(t.title, t.points)),
     ...bullets('Açık sorular', s.questions),
-    ...(s.conversation?.length ? [`Konuşma\n${s.conversation.map((c) => `${c.speaker}: ${c.text}`).join('\n')}`] : []),
+    ...(s.conversation?.length ? [`Konuşma\n${s.conversation.map((c) => (c.speaker ? `${c.speaker}: ${c.text}` : c.text)).join('\n')}`] : []),
   ].join('\n\n') + '\n';
 }
 

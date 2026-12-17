@@ -132,7 +132,6 @@ export function writeAmf(...values: Amf[]): Buffer {
 export class Aac {
   private config: { profile: number; rate: number; channels: number } | undefined;
 
-  get sampleRate() { return [96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025, 8000][this.config?.rate ?? 3] ?? 48_000; }
 
   /** One piece of sound with its header, or undefined when the message holds no sound. */
   take(body: Buffer): Buffer | undefined {
@@ -158,7 +157,7 @@ export interface Publisher {
   log?: (event: string, more?: object) => void;
 }
 export interface Sink {
-  sound: (adts: Buffer, streamMs: number, sampleRate: number) => void;
+  sound: (adts: Buffer) => void;
   /** The sender went away. */
   closed: () => void;
   /** Gives the sink a way to hang up. */
@@ -215,7 +214,7 @@ export function receive(socket: Duplex, { accept, log = () => undefined }: Publi
       else if (name === 'deleteStream' && sink) socket.end();
     } else if (m.type === 8 && m.body.length) {
       const bytes = aac.take(m.body); // also before the key is checked: the first message says how the rest is packed
-      if (bytes) sink?.sound(bytes, m.time, aac.sampleRate);
+      if (bytes) sink?.sound(bytes);
       const format = m.body[0] >> 4;
       if (format !== 10 && !odd.has(format)) { odd.add(format); log('unknown sound format', { format }); }
     }

@@ -13,7 +13,7 @@ export interface Session {
   noticeConfirmedAt: string; startedAt: string; endedAt?: string; status: Status; pausedMs: number; pausedAt?: string;
   participants: Participant[]; segments?: Segment[]; summary?: Summary; segmentCount?: number; pendingChunks: number; failedChunks: number;
   lagMs: number; youStarted: boolean; youJoined: boolean;
-  /** Whether sentences are checked against the meeting's own sound, and whether Teams is sending it. */
+  /** 'off': written from microphones. Otherwise from the meeting's own sound, without names, and whether Teams is sending it. */
   teamsSound: 'off' | 'waiting' | 'live';
   /** The attendees' addresses, only for people who attended. */
   emails?: string[];
@@ -23,21 +23,17 @@ export interface LibraryItem extends Session { speakers: string[]; preview: stri
 export interface Health { db: string; redis: string; workers: number; queueDepth: number; oldestMs: number; model: string; language: string; testSignIn?: boolean }
 export interface Me { name: string; admin: boolean; summaries: boolean; teamsSound?: boolean; summaryBudget?: { model: string; spentUsd: number; capUsd: number } }
 
-/** Why a sentence was not kept, if it wasn't. */
-export interface Sent { queued: boolean; reason?: 'not-heard' | 'no-sound' }
-
 export class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) { super(message); this.status = status; }
 }
 
 export function createApi(auth: TokenSource) {
-  async function call<T>(path: string | (() => string), init: RequestInit = {}, parse: 'json' | 'text' = 'json'): Promise<T> {
+  async function call<T>(path: string, init: RequestInit = {}, parse: 'json' | 'text' = 'json'): Promise<T> {
     const binary = init.body instanceof ArrayBuffer;
-    const signedIn = await auth();
-    const response = await fetch(`/api/${typeof path === 'string' ? path : path()}`, {
+    const response = await fetch(`/api/${path}`, {
       ...init,
-      headers: { ...signedIn, 'Content-Type': binary ? 'application/octet-stream' : 'application/json' },
+      headers: { ...(await auth()), 'Content-Type': binary ? 'application/octet-stream' : 'application/json' },
     });
     if (!response.ok) {
       const body = await response.json().catch(() => ({})) as { error?: string };
@@ -69,12 +65,8 @@ export function createApi(auth: TokenSource) {
     remove: (id: string) => call<void>(`sessions/${id}`, { method: 'DELETE' }),
     /** Shares when this person talked and returns the same for the others who accepted (see micMap.ts). */
     voices: (id: string, report: VoiceReport) => post<{ others: OtherVoice[] }>(`sessions/${id}/voices`, report).then((r) => r.others),
-    /**
-     * `endedAt`: when the sentence ended (performance.now()). How long ago that was is worked out just before sending, after sign-in.
-     * `serverChecks`: this panel didn't check it, so the server must find it in the meeting's sound.
-     */
-    utterance: (id: string, pcm: Int16Array, endedAt: number, serverChecks: boolean) => call<Sent>(
-      () => `sessions/${id}/utterances?waited=${Math.max(0, Math.round(performance.now() - endedAt))}${serverChecks ? '&check=server' : ''}`, { method: 'POST', body: pcm.slice().buffer }),
+    /** `waited`: how long ago the sentence ended, so it lands at the right time. */
+    utterance: (id: string, pcm: Int16Array, waited = 0) => call<unknown>(`sessions/${id}/utterances?waited=${Math.round(waited)}`, { method: 'POST', body: pcm.slice().buffer }),
     transcript: (id: string) => call<string>(`sessions/${id}/transcript.txt`, {}, 'text'),
     glossary: () => call<{ terms: string[] }>('glossary'),
     setGlossary: (terms: string[]) => post<{ terms: string[] }>('glossary', { terms }, 'PUT'),

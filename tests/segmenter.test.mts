@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { FRAME, Segmenter } from '../src/notes/segmenter.ts';
+import { FRAME, Segmenter } from '../server/segmenter.ts';
 
 const frame = (value = 0.2) => new Float32Array(FRAME).fill(value);
 function run(probs: number[]) {

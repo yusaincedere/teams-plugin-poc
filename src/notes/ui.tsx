@@ -33,8 +33,8 @@ export function Ribbon({ slices, tall }: { slices: number[]; tall?: boolean }) {
   </svg>;
 }
 
-/** Everyone in the recording, in the order their colours are given out. */
-export const speakersOf = (session: Session) => [...new Set([...session.participants.map((p) => p.name), ...(session.segments ?? []).map((s) => s.speaker)])];
+/** Everyone in the recording, in the order their colours are given out; one nameless entry if it doesn't know who spoke. */
+export const speakersOf = (session: Session) => (session.teamsSound !== 'off' ? [''] : [...new Set([...session.participants.map((p) => p.name), ...(session.segments ?? []).map((s) => s.speaker)])]);
 
 export function Who({ name, index, left }: { name: string; index: number; left?: boolean }) {
   return <span className={`n-who ${colour(index)} ${left ? 'n-left' : ''}`}>{name}</span>;
@@ -43,7 +43,7 @@ export function Who({ name, index, left }: { name: string; index: number; left?:
 function Turns({ session, turns, terms }: { session: Session; turns: SpokenTurn[]; terms: string[] }) {
   const names = speakersOf(session);
   return <ol className="n-transcript">{turns.map(({ speaker, offsetMs, text }) => <li className="n-turn" key={`${offsetMs}-${speaker}`}>
-    <div><Who name={speaker} index={names.indexOf(speaker)} /><time className="n-muted n-small n-num">{clock(offsetMs)}</time></div>
+    <div>{speaker && <Who name={speaker} index={names.indexOf(speaker)} />}<time className="n-muted n-small n-num">{clock(offsetMs)}</time></div>
     <p><Marked text={text} terms={terms} /></p>
   </li>)}</ol>;
 }

@@ -7,7 +7,7 @@ import { Redis } from 'ioredis';
 import { createAuth, type Authenticate, type Identity } from './auth.ts';
 import { openDb, type Repo } from './db.ts';
 import {
-  checkUtterance, clean, controlSession, joinSession, leaveSession, MAX_UTTERANCE_SECONDS, newSession, NotesError, rms, SAMPLE_RATE,
+  checkUtterance, clean, controlSession, joinSession, leaveSession, MAX_UTTERANCE_SECONDS, meetingSentenceOffset, newSession, NotesError, rms, SAMPLE_RATE,
   transcriptText, utteranceOffsetMs, type Session,
 } from './notesCore.ts';
 import { JobQueue, type QueueStats } from './queue.ts';
@@ -16,6 +16,7 @@ import { claudeWriter } from './claude.ts';
 import { createStreams, type Decode, type Streams } from './streams.ts';
 import { startSummarizer } from './summarizer.ts';
 import { others, parseReport, VOICE_WINDOW_MS, type StoredVoice } from './voices.ts';
+import type { Vad } from './vad.ts';
 import { channel, countWorkers, DEFAULT_PREFIX, publish, renderMetrics } from './runtime.ts';
 
 /** Utterances quieter than this are silence (only reachable without the tab's speech detector). */
@@ -35,8 +36,8 @@ export interface ApiOptions {
   summaries?: { model: string; capUsd: number };
   /** How long a recording goes on without anyone who accepted having the panel open. */
   abandonedMs?: number;
-  /** Set when recordings can be checked against the meeting sound that Teams streams to `url` (see streams.ts). */
-  teamsSound?: { url: string; tls?: { cert: string; key: string }; decode?: Decode };
+  /** Set when a recording can be written from the meeting's own sound, which Teams streams to `url` (see streams.ts). */
+  teamsSound?: { url: string; tls?: { cert: string; key: string }; decode?: Decode; detect?: () => Promise<Vad> };
 }
 
 function send(res: ServerResponse, status: number, body?: unknown, type = 'application/json') {
@@ -74,7 +75,7 @@ export function createNotesServer({ repo, redis, sub, queue, auth, keyPrefix = D
     const { queue: q } = await freshStats();
     return {
       ...session, starterKey: undefined,
-      teamsSound: !session.teamsSound ? 'off' : streams?.sound(session.id) ? 'live' : 'waiting',
+      teamsSound: !session.teamsSound ? 'off' : streams?.live(session.id) ? 'live' : 'waiting',
       youStarted: session.starterKey === me.userKey,
       youJoined: session.participants.some((p) => p.userKey === me.userKey && !p.leftAt),
       participants: session.participants.map(({ name, consentedAt, leftAt }) => ({ name, consentedAt, leftAt })),
@@ -100,10 +101,26 @@ export function createNotesServer({ repo, redis, sub, queue, auth, keyPrefix = D
     redis, keyPrefix, ...teamsSound,
     wanted: async (id) => {
       const s = await repo.getSession(id).catch((e: unknown) => { if (e instanceof NotesError) return undefined; throw e; });
-      return { wanted: Boolean(s?.teamsSound) && s?.status !== 'done', endedAt: s?.endedAt ? Date.parse(s.endedAt) : undefined };
+      return { wanted: Boolean(s?.teamsSound) && s?.status !== 'done', paused: s?.status === 'paused', endedAt: s?.endedAt ? Date.parse(s.endedAt) : undefined };
     },
+    onSentence: (id, pcm, endedAt) => { void writeDown(id, pcm, endedAt).catch((error: Error) => console.error('A sentence was lost:', error.message)); },
     onChange: (id) => { void repo.getSession(id).then(changed).catch(() => undefined); },
   });
+
+  /** Queues something said in the meeting. Nobody knows who said it, so it has no name. */
+  async function writeDown(id: string, pcm: Int16Array, endedAt: number) {
+    const session = await repo.getSession(id);
+    const durationMs = Math.round((pcm.length / SAMPLE_RATE) * 1000);
+    const offsetMs = meetingSentenceOffset(session, endedAt, durationMs, new Date());
+    if (offsetMs === undefined) return;
+    await repo.addPending(id);
+    try {
+      await queue.enqueue({ sessionId: id, meetingKey: session.meetingKey, speakerKey: 'meeting', speaker: '', offsetMs, durationMs, rms: rms(pcm), audio: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength) });
+    } catch (error) {
+      await repo.chunkDone(id, true);
+      throw error;
+    }
+  }
 
   const announce = (keys: string[]) => Promise.all(keys.map((k) => redis.publish(channel(keyPrefix, k), JSON.stringify({ type: 'session', sessionId: '' }))));
   const settle = setInterval(() => { void repo.settleDue({ summaries: Boolean(summaries) }).then(announce).catch(() => undefined); }, 1000);
@@ -236,6 +253,7 @@ export function createNotesServer({ repo, redis, sub, queue, auth, keyPrefix = D
       if (action === 'control' && req.method === 'POST') {
         const body = await readJson(req);
         const { session } = await repo.withSession(id, (s) => controlSession(s, body.action, me.userKey, now()));
+        streams?.setOpen(id, session.status === 'recording');
         await repo.audit({ userKey: me.userKey, action: `control:${String(body.action)}`, sessionId: id, meetingKey: session.meetingKey });
         void changed(session);
         return send(res, 200, await view(session, me, true));
@@ -269,36 +287,20 @@ export function createNotesServer({ repo, redis, sub, queue, auth, keyPrefix = D
         return send(res, 200, { others: others(joined.filter((p) => p.userKey !== me.userKey && rows[p.userKey]).map((p) => ({ name: p.name, voice: JSON.parse(rows[p.userKey]) as StoredVoice })), at) });
       }
       if (action === 'utterances' && req.method === 'POST') {
-        const at = now(); // before the sound itself is in, which can take a while
         const body = await readBody(req, SAMPLE_RATE * 2 * MAX_UTTERANCE_SECONDS + 1024);
         const pcm = new Int16Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.length - (body.length % 2)));
+        const at = now();
         const session = await repo.getSession(id);
         const participant = checkUtterance(session, me.userKey, pcm.length, at);
         const level = rms(pcm);
         const waited = Math.min(MAX_WAIT_MS, Math.max(0, Number(url.searchParams.get('waited')) || 0));
         if (level < SILENCE_RMS) return send(res, 202, { queued: false });
         const durationMs = Math.round((pcm.length / SAMPLE_RATE) * 1000);
-        // The panel says when it left the check to the server; without the meeting's sound such a sentence can't be trusted.
-        const sound = session.teamsSound ? streams?.sound(id) : undefined;
-        if (!sound && url.searchParams.get('check') === 'server') return send(res, 202, { queued: false, reason: 'no-sound' });
-        await repo.addPending(id); // keeps the recording open while this one is checked
-        let said: Int16Array = pcm;
-        let cutMs = 0;
+        await repo.addPending(id);
         try {
-          if (sound) {
-            const verdict = await sound.check(pcm, at.getTime() - waited - durationMs, participant.userKey);
-            console.log(JSON.stringify({ check: verdict.heard ? 'heard' : 'not heard', recording: id.slice(0, 8), seconds: +(durationMs / 1000).toFixed(1), kept: +((verdict.pcm?.length ?? 0) / SAMPLE_RATE).toFixed(1), score: +verdict.score.toFixed(2), delayMs: verdict.lagMs }));
-            if (!verdict.heard) {
-              await repo.chunkDone(id, false);
-              return send(res, 202, { queued: false, reason: 'not-heard' });
-            }
-            said = verdict.pcm!;
-            cutMs = verdict.fromMs!;
-          }
-          const saidMs = Math.round((said.length / SAMPLE_RATE) * 1000);
           await queue.enqueue({
             sessionId: id, meetingKey: session.meetingKey, speakerKey: participant.userKey, speaker: participant.name,
-            offsetMs: utteranceOffsetMs(session, new Date(at.getTime() - waited), durationMs) + cutMs, durationMs: saidMs, rms: level, audio: Buffer.from(said.buffer, said.byteOffset, said.byteLength),
+            offsetMs: utteranceOffsetMs(session, new Date(at.getTime() - waited), durationMs), durationMs, rms: level, audio: Buffer.from(pcm.buffer),
           });
         } catch (error) {
           await repo.chunkDone(id, true);
