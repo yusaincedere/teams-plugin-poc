@@ -99,3 +99,12 @@ DATABASE_URL=postgres://notes:notes-dev@127.0.0.1:5433/notes_test REDIS_URL=redi
 - The meeting key comes from the tab's Teams context. A signed-in user in the tenant who obtains another meeting's key could read that meeting's notes. Closing this needs a Microsoft Graph check of chat membership (`Chat.ReadBasic` or RSC).
 - The queue's Lua scripts need a single Redis, not Redis Cluster.
 - If a worker crashes between saving a segment and acknowledging its job, that utterance is transcribed twice.
+
+## Small server without a graphics card
+
+`deploy/server` runs the web app, API, Postgres and Redis beside other apps on a server whose own web server handles HTTPS. Speech-to-text runs on another computer.
+
+1. On the server: clone to `/opt/notes`, run `deploy/server/setup.sh <host> <tenant id> <client id>`, then `docker compose -f deploy/server/docker-compose.yml up -d --build`.
+2. Pass the host name to `127.0.0.1:8090` (`deploy/server/notes.caddy` is the Caddy version).
+3. On the computer with the speech engine: `SERVER_SSH="-p PORT root@HOST" npm run worker:server`. It must stay on and online; speech waits at most 10 minutes for it.
+4. Automatic deployment: see the variables and secrets at the top of `.github/workflows/deploy.yml`. The server's entry for that key is `command="/opt/notes/deploy/server/remote-deploy.sh",restrict <public key>`.

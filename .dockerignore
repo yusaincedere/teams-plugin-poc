@@ -6,10 +6,10 @@ dist
 .certs
 *.pem
 *.key
-.env*
-deploy/.env
+**/.env*
 test-results
 playwright-report
 screenshots
 .superpowers
-deploy/summary.env
+**/summary.env
+.git

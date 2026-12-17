@@ -19,6 +19,7 @@
     "test:it": "node --test --test-concurrency=1 tests/integration/*.it.mts",
     "notes:api": "node --env-file-if-exists=.env server/api.ts",
     "notes:worker": "node server/worker.ts",
+    "worker:server": "node scripts/worker-server.mjs",
     "engine:dev": "whisper-server -m .models/ggml-bitig-large-v1.0-q8_0.bin --host 127.0.0.1 --port 8178 -l tr --inference-path /v1/audio/transcriptions",
     "engine:dev:turbo": "whisper-server -m .models/ggml-large-v3-turbo-q5_0.bin --host 127.0.0.1 --port 8178 -l tr --inference-path /v1/audio/transcriptions"
   },

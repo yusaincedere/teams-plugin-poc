@@ -1,0 +1,46 @@
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request:
+  workflow_dispatch:
+concurrency: { group: "ci-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  app:
+    name: Types, tests and build
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env: { POSTGRES_USER: notes, POSTGRES_DB: notes_test, POSTGRES_PASSWORD: notes-ci }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U notes" --health-interval 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm run lint
+      - run: npm test
+      - run: npm run test:it
+        env: { DATABASE_URL: "postgres://notes:notes-ci@127.0.0.1:5432/notes_test", REDIS_URL: "redis://127.0.0.1:6379" }
+      - run: npm run build
+  deploy:
+    name: Server files start
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck deploy/server/*.sh
+      - name: The whole stack comes up healthy and refuses anonymous visitors
+        run: |
+          id=00000000-0000-4000-8000-000000000000
+          deploy/server/setup.sh notes.example.com $id $id
+          docker compose -f deploy/server/docker-compose.yml up -d --build --wait
+          for _ in $(seq 1 30); do curl -fsS http://127.0.0.1:8090/api/health && break; sleep 1; done
+          curl -fsS http://127.0.0.1:8090/api/health
+          curl -fsS http://127.0.0.1:8090/teams/notes | grep -q '<div id="root">'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Dev-User: someone-0001' http://127.0.0.1:8090/api/me)" = 401

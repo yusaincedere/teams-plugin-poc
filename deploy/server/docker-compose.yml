@@ -1,0 +1,54 @@
+# The plugin on a small server without a graphics card, beside other apps. The speech engine and the worker run
+# elsewhere and reach Postgres and Redis through an SSH tunnel (npm run worker:server). Nothing here is open to the
+# internet: an existing web server with HTTPS passes the plugin's address to 127.0.0.1:8090.
+name: notes
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: notes
+      POSTGRES_DB: notes
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run setup.sh}
+    ports: ["127.0.0.1:${NOTES_DB_PORT:-5434}:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    restart: unless-stopped
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "notes"], interval: 5s, retries: 10 }
+
+  redis:
+    # Audio waits here for the worker; persistence is off so audio never reaches disk.
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "512mb", "--maxmemory-policy", "noeviction", "--requirepass", "${REDIS_PASSWORD:?run setup.sh}"]
+    environment: { REDISCLI_AUTH: "${REDIS_PASSWORD}" }
+    ports: ["127.0.0.1:${NOTES_REDIS_PORT:-6381}:6379"]
+    restart: unless-stopped
+    healthcheck: { test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"], interval: 5s, retries: 10 }
+
+  api:
+    build: { context: ../.., dockerfile: deploy/Dockerfile.server }
+    command: ["node", "server/api.ts"]
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://notes:${POSTGRES_PASSWORD}@postgres:5432/notes
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+      NOTES_HOST: 0.0.0.0
+      NOTES_PORT: "5180"
+      ENTRA_TENANT_ID: ${ENTRA_TENANT_ID:?set in .env}
+      ENTRA_CLIENT_ID: ${ENTRA_CLIENT_ID:?set in .env}
+      ENTRA_APP_URI: ${ENTRA_APP_URI:?set in .env}
+      NOTES_ADMINS: ${NOTES_ADMINS:-}
+      METRICS_TOKEN: ${METRICS_TOKEN:?run setup.sh}
+      ENGINE_MODEL: ${ENGINE_MODEL:-bitig-large-v1.0}
+    env_file: [{ path: summary.env, required: false }]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    restart: unless-stopped
+
+  web:
+    build: { context: ../.., dockerfile: deploy/Dockerfile.web }
+    ports: ["127.0.0.1:${NOTES_WEB_PORT:-8090}:8080"]
+    depends_on: [api]
+    restart: unless-stopped
+
+volumes:
+  pgdata:

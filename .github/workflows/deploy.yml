@@ -1,0 +1,32 @@
+# Updates the server after CI passes on main. Does nothing until the variable DEPLOY_SSH_HOST is set.
+#   Variables: DEPLOY_SSH_HOST, DEPLOY_SSH_PORT, DEPLOY_SSH_USER, DEPLOY_URL
+#   Secrets:   DEPLOY_SSH_KEY, DEPLOY_SSH_KNOWN_HOSTS
+name: Deploy
+on:
+  workflow_run: { workflows: [CI], types: [completed], branches: [main] }
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency: { group: deploy-production, cancel-in-progress: false }
+jobs:
+  deploy:
+    if: >-
+      vars.DEPLOY_SSH_HOST != '' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
+    runs-on: ubuntu-latest
+    environment: { name: production, url: "${{ vars.DEPLOY_URL }}" }
+    steps:
+      - name: Deploy
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+          SSH_HOST: ${{ vars.DEPLOY_SSH_HOST }}
+          SSH_PORT: ${{ vars.DEPLOY_SSH_PORT || '22' }}
+          SSH_USER: ${{ vars.DEPLOY_SSH_USER || 'root' }}
+          SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          test -n "$SSH_KEY" && test -n "$SSH_KNOWN_HOSTS" || { echo "::error::The deployment secrets are not set"; exit 1; }
+          install -m 700 -d ~/.ssh
+          (umask 077; printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519; printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts)
+          # On the server this key can run only deploy/server/remote-deploy.sh, which receives the commit.
+          ssh -p "$SSH_PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes "$SSH_USER@$SSH_HOST" "$SHA"
