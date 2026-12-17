@@ -45,7 +45,7 @@ apply_key() {
 }
 
 up_and_healthy() {
-  docker compose -f deploy/server/docker-compose.yml up -d --build || return 1
+  timeout -k 10 900 docker compose -f deploy/server/docker-compose.yml up -d --build || return 1
   # nginx looks up the api's address only when it starts.
   docker compose -f deploy/server/docker-compose.yml restart web || return 1
   local port
