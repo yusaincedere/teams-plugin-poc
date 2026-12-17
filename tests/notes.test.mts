@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   checkUtterance, controlSession, encodeWav, isSettled, joinSession, leaveSession, newSession, NotesError, rms,
-  STOP_GRACE_MS, transcriptText, utteranceOffsetMs, type Session,
+  STOP_GRACE_MS, utteranceOffsetMs, type Session,
 } from '../server/notesCore.ts';
 import { toPcm16 } from '../server/segmenter.ts';
 import { Chunker, RATE } from '../src/notes/chunker.ts';
@@ -65,12 +65,6 @@ test('stop accepts late utterances during the grace period, then settles once no
   assert.equal(isSettled(s, at(1_000 + STOP_GRACE_MS)), true);
   s.status = 'done';
   assert.throws(() => checkUtterance(s, host, 100, at(1_000 + STOP_GRACE_MS)), (e: NotesError) => e.status === 409);
-});
-
-test('transcript text lists only kept segments', () => {
-  const s = begin();
-  const text = transcriptText(s, [{ speaker: 'Host', offsetMs: 1000, text: 'Merhaba' }]);
-  assert.match(text, /\[00:01\] Host: Merhaba/);
 });
 
 test('WAV header and loudness helpers', () => {

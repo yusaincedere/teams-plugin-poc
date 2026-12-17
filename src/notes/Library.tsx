@@ -48,7 +48,7 @@ export function Library({ api, me, meeting }: { api: Api; me?: Me; meeting?: str
 
   return <div className={`n-library ${picked && shown === picked ? 'n-reading' : ''}`}>
     <aside className="n-list" aria-label="Toplantılar">
-      <div className="n-search"><input type="search" aria-label="Toplantılarda ara" placeholder="Başlık veya içerikte ara" value={text} onChange={(e) => { setText(e.target.value); setPicked(undefined); }} /></div>
+      <div className="n-search"><input type="search" aria-label="Toplantılarda ara" placeholder="Başlık veya özette ara" value={text} onChange={(e) => { setText(e.target.value); setPicked(undefined); }} /></div>
       <div className="n-scroll">
         {error && <p className="n-alert">{error}</p>}
         {!items && !error && <p className="n-empty">Getiriliyor…</p>}

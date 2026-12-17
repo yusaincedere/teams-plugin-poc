@@ -8,20 +8,23 @@ import { createAuth, type Authenticate, type Identity } from './auth.ts';
 import { openDb, type Repo } from './db.ts';
 import {
   checkUtterance, clean, controlSession, joinSession, leaveSession, MAX_UTTERANCE_SECONDS, meetingSentenceOffset, newSession, NotesError, rms, SAMPLE_RATE,
-  transcriptText, utteranceOffsetMs, type Session,
+  utteranceOffsetMs, type Session,
 } from './notesCore.ts';
 import { JobQueue, type QueueStats } from './queue.ts';
 import { searchTerms } from './search.ts';
 import { claudeWriter } from './claude.ts';
 import { createStreams, type Decode, type Streams } from './streams.ts';
+import { draftFile } from './mail.ts';
+import { summaryPdf } from './pdf.ts';
 import { startSummarizer } from './summarizer.ts';
+import { createWords } from './words.ts';
+import { MIN_SUMMARY_CHARS } from './summaryCore.ts';
 import { others, parseReport, VOICE_WINDOW_MS, type StoredVoice } from './voices.ts';
 import type { Vad } from './vad.ts';
 import { channel, countWorkers, DEFAULT_PREFIX, publish, renderMetrics } from './runtime.ts';
 
 /** Utterances quieter than this are silence (only reachable without the tab's speech detector). */
 const SILENCE_RMS = 0.003;
-/** A recording without speech for this long was left running, e.g. the panel was closed without ending it. */
 /** Open panels check in every 15 seconds, or once a minute while Teams is hidden. */
 const ABANDONED_MS = 120_000;
 /** Panels wait a moment before sending a sentence (see micMap.ts) and say how long; more than this is not believed. */
@@ -63,6 +66,7 @@ const readJson = async (req: IncomingMessage) => {
 };
 
 export function createNotesServer({ repo, redis, sub, queue, auth, keyPrefix = DEFAULT_PREFIX, model, language, retentionDays = 90, metricsToken, testSignIn = false, summaries, abandonedMs = ABANDONED_MS, teamsSound }: ApiOptions) {
+  const words = createWords(redis, { prefix: keyPrefix });
   // Queue stats and worker count are read at most once a second per instance.
   let stats: { at: number; queue: QueueStats; workers: number } | undefined;
   async function freshStats() {
@@ -70,8 +74,11 @@ export function createNotesServer({ repo, redis, sub, queue, auth, keyPrefix = D
     return stats;
   }
 
+  /** There is something to write a (missing or failed) summary from. */
+  const canSummarize = async (s: Session) => (s.heardChars >= MIN_SUMMARY_CHARS && await words.held(s.id)) || Boolean(await repo.oldSummary(s.id));
+
   // Hashed user keys stay on the server; each caller only learns its own role.
-  async function view(session: Session, me: Identity, withSegments: boolean) {
+  async function view(session: Session, me: Identity, whole: boolean) {
     const { queue: q } = await freshStats();
     return {
       ...session, starterKey: undefined,
@@ -80,8 +87,8 @@ export function createNotesServer({ repo, redis, sub, queue, auth, keyPrefix = D
       youJoined: session.participants.some((p) => p.userKey === me.userKey && !p.leftAt),
       participants: session.participants.map(({ name, consentedAt, leftAt }) => ({ name, consentedAt, leftAt })),
       lagMs: q.perSession.get(session.id) ?? 0,
-      ...(withSegments ? {
-        segments: (await repo.segments(session.id)).map(({ speaker, offsetMs, durationMs, text }) => ({ speaker, offsetMs, durationMs, text })),
+      ...(whole ? {
+        canSummarize: await canSummarize(session),
         summary: await repo.summary(session.id),
         emails: await repo.attendeeEmails(session.id, me.userKey),
       } : {}),
@@ -122,7 +129,7 @@ export function createNotesServer({ repo, redis, sub, queue, auth, keyPrefix = D
     if (offsetMs === undefined) return;
     await repo.addPending(id);
     try {
-      await queue.enqueue({ sessionId: id, meetingKey: session.meetingKey, speakerKey: 'meeting', speaker: '', offsetMs, durationMs, rms: rms(pcm), audio: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength) });
+      await queue.enqueue({ sessionId: id, meetingKey: session.meetingKey, speakerKey: 'meeting', offsetMs, durationMs, rms: rms(pcm), audio: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength) });
     } catch (error) {
       await repo.chunkDone(id, true);
       throw error;
@@ -130,7 +137,13 @@ export function createNotesServer({ repo, redis, sub, queue, auth, keyPrefix = D
   }
 
   const announce = (keys: string[]) => Promise.all(keys.map((k) => redis.publish(channel(keyPrefix, k), JSON.stringify({ type: 'session', sessionId: '' }))));
-  const settle = setInterval(() => { void repo.settleDue({ summaries: Boolean(summaries) }).then(announce).catch(() => undefined); }, 1000);
+  const settle = setInterval(() => {
+    void repo.settleDue({ summaries: Boolean(summaries) }).then(async (ended) => {
+      // Where no summary will be written, nobody needs the words any more.
+      await Promise.all(ended.filter((s) => !s.summarizing).map((s) => words.forget(s.id)));
+      await announce(ended.map((s) => s.meetingKey));
+    }).catch(() => undefined);
+  }, 1000);
   // While the server was down nobody could check in, so it first gives open panels time to do so.
   const upSince = Date.now();
   const abandoned = setInterval(() => {
@@ -198,7 +211,7 @@ export function createNotesServer({ repo, redis, sub, queue, auth, keyPrefix = D
 
       if (!id && req.method === 'GET') {
         const list = await repo.listForMeeting(url.searchParams.get('meeting') ?? '');
-        return send(res, 200, await Promise.all(list.map(async (s) => ({ ...(await view(s, me, false)), segmentCount: s.segmentCount }))));
+        return send(res, 200, await Promise.all(list.map((s) => view(s, me, false))));
       }
       if (!id && req.method === 'POST') {
         const body = await readJson(req);
@@ -224,6 +237,7 @@ export function createNotesServer({ repo, redis, sub, queue, auth, keyPrefix = D
         if (session.starterKey !== me.userKey) throw new NotesError(403, 'Only the person who started documenting can delete it.');
         if (session.status !== 'done') throw new NotesError(409, 'Stop the session before deleting it.');
         await repo.remove(id);
+        await words.forget(id);
         await repo.audit({ userKey: me.userKey, action: 'delete', sessionId: id, meetingKey: session.meetingKey });
         void changed(session);
         return send(res, 204);
@@ -270,15 +284,22 @@ export function createNotesServer({ repo, redis, sub, queue, auth, keyPrefix = D
         if (session.starterKey !== me.userKey) throw new NotesError(403, 'Only the person who started documenting can ask for a summary.');
         if (!summaries) throw new NotesError(409, 'Summaries are switched off.');
         if (session.status !== 'done') throw new NotesError(409, 'Stop the session before summarizing it.');
-        if (!await repo.requestSummary(id)) throw new NotesError(409, 'There is already a summary, or too little was said.');
+        if (!await canSummarize(session) || !await repo.requestSummary(id)) throw new NotesError(409, 'There is already a summary, or nothing left to write it from.');
         await repo.audit({ userKey: me.userKey, action: 'summarize', sessionId: id, meetingKey: session.meetingKey });
         void changed(session);
         return send(res, 200, await view(session, me, true));
       }
-      if (action === 'transcript.txt' && req.method === 'GET') {
+      if ((action === 'summary.pdf' || action === 'summary.eml') && req.method === 'GET') {
         const session = await repo.getSession(id);
+        const content = (await repo.summary(id))?.content;
+        if (!content) throw new NotesError(409, 'There is no summary yet.');
+        const minutes = Math.round((Date.parse(session.endedAt!) - Date.parse(session.startedAt) - session.pausedMs) / 60_000);
+        const pdf = await summaryPdf({ title: session.title, startedAt: session.startedAt, minutes }, content);
         await repo.audit({ userKey: me.userKey, action: 'download', sessionId: id, meetingKey: session.meetingKey });
-        return send(res, 200, transcriptText(session, await repo.segments(id)), 'text/plain');
+        const [type, body] = action === 'summary.pdf' ? ['application/pdf', pdf] : ['message/rfc822', draftFile({ to: await repo.attendeeEmails(id, me.userKey) ?? [], title: session.title, pdf })];
+        res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' });
+        res.end(body);
+        return;
       }
       // The mic map: this person's row in, everyone else's out. Only for people who accepted, and gone a minute after the last report.
       if (action === 'voices' && req.method === 'POST') {
@@ -306,7 +327,7 @@ export function createNotesServer({ repo, redis, sub, queue, auth, keyPrefix = D
         await repo.addPending(id);
         try {
           await queue.enqueue({
-            sessionId: id, meetingKey: session.meetingKey, speakerKey: participant.userKey, speaker: participant.name,
+            sessionId: id, meetingKey: session.meetingKey, speakerKey: participant.userKey,
             offsetMs: utteranceOffsetMs(session, new Date(at.getTime() - waited), durationMs), durationMs, rms: level, audio: Buffer.from(pcm.buffer),
           });
         } catch (error) {
@@ -348,7 +369,7 @@ if (import.meta.main) {
   const capUsd = Number(env('SUMMARY_MONTHLY_USD', '5'));
   if (!(capUsd >= 0)) throw new Error('SUMMARY_MONTHLY_USD must be a number.');
   const writer = apiKey ? claudeWriter({ apiKey, model: env('SUMMARY_MODEL') || 'claude-sonnet-5-5', baseURL: env('SUMMARY_API_URL') || undefined }) : undefined;
-  const summarizer = writer && startSummarizer({ repo, writer, capUsd, onChange: (meetingKey, id) => publish(redis, DEFAULT_PREFIX, meetingKey, id) });
+  const summarizer = writer && startSummarizer({ repo, words: createWords(redis), writer, capUsd, onChange: (meetingKey, id) => publish(redis, DEFAULT_PREFIX, meetingKey, id) });
   console.log(writer ? `Summaries: ${writer.model}, at most $${capUsd} a month` : 'Summaries: off (no ANTHROPIC_API_KEY)');
   // Without an address for Teams to stream to, recordings use the microphone alone.
   const streamUrl = env('STREAM_URL')?.trim();

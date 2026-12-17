@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, test } from 'node:test';
+import { readdirSync, readFileSync } from 'node:fs';
+import pg from 'pg';
 import { openDb, type Repo } from '../../server/db.ts';
 import { joinSession, leaveSession, newSession, NotesError, STOP_GRACE_MS, controlSession } from '../../server/notesCore.ts';
 
@@ -32,19 +34,6 @@ test('withSession applies a rule and persists session and participants', { skip:
   await assert.rejects(repo.getSession(id2), (e: NotesError) => e.status === 404);
 });
 
-test('a duplicate heard on another laptop is stored dropped; the louder copy wins', { skip: !url }, async () => {
-  await repo.createSession(mk(id1));
-  const base = { sessionId: id1, offsetMs: 10_000, durationMs: 3_000, text: 'ödeme servisini cumaya kadar taşıyoruz' };
-  await repo.insertSegment({ ...base, speakerKey: guest, speaker: 'Ece', rms: 0.02 });
-  const r = await repo.insertSegment({ ...base, speakerKey: host, speaker: 'Host', rms: 0.1, offsetMs: 10_300 });
-  assert.equal(r.droppedIds.length, 1);
-  const kept = await repo.segments(id1);
-  assert.deepEqual(kept.map((s) => s.speaker), ['Host']);
-  await repo.insertSegment({ ...base, speakerKey: guest, speaker: 'Ece', rms: 0.01, offsetMs: 10_100 });
-  assert.deepEqual((await repo.segments(id1)).map((s) => s.speaker), ['Host'], 'a later quieter copy is dropped too');
-  assert.match(await repo.recentText(id1), /taşıyoruz$/);
-});
-
 test('settleDue finishes a stopped session only after the grace period and with nothing pending', { skip: !url }, async () => {
   await repo.createSession(mk(id1));
   await repo.addPending(id1);
@@ -52,10 +41,46 @@ test('settleDue finishes a stopped session only after the grace period and with 
   assert.deepEqual(await repo.settleDue({ now: new Date(1_000 + STOP_GRACE_MS) }), [], 'one utterance still pending');
   await repo.chunkDone(id1, true);
   assert.deepEqual(await repo.settleDue({ now: new Date(1_000 + STOP_GRACE_MS - 1) }), [], 'grace period not over');
-  assert.deepEqual(await repo.settleDue({ now: new Date(1_000 + STOP_GRACE_MS) }), ['meeting-key-1']);
+  assert.deepEqual(await repo.settleDue({ now: new Date(1_000 + STOP_GRACE_MS) }), [{ id: id1, meetingKey: 'meeting-key-1', summarizing: false }]);
   const s = await repo.getSession(id1);
   assert.equal(s.status, 'done');
   assert.equal(s.failedChunks, 1);
+});
+
+test('names are only kept while the recording runs; consent stays on record', { skip: !url }, async () => {
+  await repo.createSession(mk(id1));
+  await repo.withSession(id1, (s) => joinSession(s, { userKey: guest, name: 'Ece', consent: true }, new Date(500)));
+  await repo.withSession(id1, (s) => controlSession(s, 'stop', host, new Date(1_000)));
+  await repo.settleDue({ now: new Date(1_000 + STOP_GRACE_MS) });
+  const s = await repo.getSession(id1);
+  assert.equal(s.starterName, '');
+  assert.deepEqual(s.participants.map((p) => [p.userKey, p.name, p.consentedAt]), [[host, '', new Date(0).toISOString()], [guest, '', new Date(500).toISOString()]]);
+});
+
+test('the database has nowhere to put what was said', { skip: !url }, async () => {
+  const { rows } = await repo.pool.query(`SELECT table_name FROM information_schema.columns WHERE table_schema = 'public' AND column_name IN ('text', 'speaker')`);
+  assert.deepEqual(rows, []);
+});
+
+test('updating removes old transcripts and names, and has the old summaries written again', { skip: !url }, async () => {
+  const name = `notes_migration_${process.pid}`;
+  await repo.pool.query(`CREATE DATABASE ${name}`);
+  const old = new pg.Client({ connectionString: Object.assign(new URL(url!), { pathname: `/${name}` }).href });
+  try {
+    await old.connect();
+    const dir = new URL('../../server/migrations/', import.meta.url);
+    const files = readdirSync(dir).sort();
+    for (const f of files.filter((x) => x < '007')) await old.query(readFileSync(new URL(f, dir), 'utf8'));
+    await old.query(`INSERT INTO sessions (id, meeting_key, title, category, starter_key, starter_name, notice_confirmed_at, started_at, ended_at, status) VALUES ('${id1}', 'meeting-key-1', 'Plan', 'Genel', '${host}', 'Ayşe', now(), now(), now(), 'done')`);
+    await old.query(`INSERT INTO participants VALUES ('${id1}', '${host}', 'Ayşe', now())`);
+    await old.query(`INSERT INTO segments (session_id, speaker_key, speaker, offset_ms, duration_ms, text, rms) VALUES ('${id1}', '${host}', 'Ayşe', 0, 1, 'gizli söz', 0)`);
+    await old.query(`INSERT INTO summaries (session_id, status, content, search_text) VALUES ($1, 'ready', $2, 'Ayşe')`, [id1, JSON.stringify({ overview: 'Plan', decisions: [], actions: [{ task: 'Yazmak', owner: 'Ayşe', due: '' }], topics: [], questions: [], conversation: [{ speaker: 'Ayşe', offsetMs: 0, text: 'gizli söz' }] })]);
+    for (const f of files.filter((x) => x >= '007')) await old.query(readFileSync(new URL(f, dir), 'utf8'));
+    const { rows: [m] } = await old.query('SELECT status, content, search_text FROM summaries');
+    assert.deepEqual(m, { status: 'queued', content: { overview: 'Plan', decisions: [], actions: [{ task: 'Yazmak', due: '' }], topics: [], questions: [] }, search_text: '' });
+    assert.equal((await old.query(`SELECT to_regclass('segments') AS t`)).rows[0].t, null);
+    assert.equal((await old.query('SELECT s.starter_name || p.name AS names FROM sessions s JOIN participants p ON p.session_id = s.id')).rows[0].names, '');
+  } finally { await old.end(); await repo.pool.query(`DROP DATABASE ${name}`); }
 });
 
 test('glossary is replaced as a whole, audit entries are written, and old sessions are swept', { skip: !url }, async () => {
@@ -66,9 +91,7 @@ test('glossary is replaced as a whole, audit entries are written, and old sessio
   const old = mk(id1, Date.parse('2020-01-01'));
   old.status = 'done';
   await repo.createSession(old);
-  await repo.insertSegment({ sessionId: id1, speakerKey: host, speaker: 'Host', offsetMs: 0, durationMs: 1000, text: 'eski', rms: 0.1 });
   assert.equal(await repo.sweep(90, new Date('2026-12-13')), 1);
-  assert.equal((await repo.pool.query('SELECT count(*)::int AS n FROM segments')).rows[0].n, 0);
 });
 
 test('a recording nobody ended closes itself at its last sign of life', { skip: !url }, async () => {
@@ -77,13 +100,13 @@ test('a recording nobody ended closes itself at its last sign of life', { skip: 
   const start = new Date(now.getTime() - 5 * hour);
   await repo.createSession(newSession({ meetingKey: 'meeting-key-1', userKey: host, noticeConfirmed: true }, start, id1));
   await repo.createSession(newSession({ meetingKey: 'meeting-key-2', userKey: host, noticeConfirmed: true }, start, id2));
-  await repo.insertSegment({ sessionId: id2, speakerKey: host, speaker: 'Host', offsetMs: 0, durationMs: 1000, text: 'hâlâ konuşuyoruz', rms: 0.1 });
+  await repo.heard(id2, 17);
   assert.deepEqual(await repo.closeAbandoned(2 * hour, now), ['meeting-key-1']);
   const closed = await repo.getSession(id1);
   assert.equal(closed.status, 'processing');
   assert.equal(closed.endedAt, start.toISOString());
   assert.equal((await repo.getSession(id2)).status, 'recording', 'speech arrived recently');
-  assert.deepEqual(await repo.settleDue({ now: now }), ['meeting-key-1']);
+  assert.deepEqual((await repo.settleDue({ now })).map((x) => x.meetingKey), ['meeting-key-1']);
 });
 
 test('a recording ends when nobody who accepted has the panel open, and only then', { skip: !url }, async () => {

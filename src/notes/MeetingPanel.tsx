@@ -1,7 +1,7 @@
-// Inside a live meeting: record, see who accepted, read along. Finished recordings open in the Reader.
+// Inside a live meeting: record, see who accepted and that speech is arriving. Finished recordings open in the Reader.
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ApiError, type Api, type LibraryItem, type Me, type Session } from './api';
-import { clock, dayLabel, elapsed } from './format';
+import { clock, dayLabel, elapsed, timeOf } from './format';
 import { signInError, type Identity } from './identity';
 import { currentMicMap, onMicMap, setMicMap } from './micMapStore';
 import { MicStreamer, micErrorText, type DetectMode, type MicPhase } from './mic';
@@ -10,7 +10,7 @@ import { signalErrorText } from './speaking';
 import { teamsSpeaking } from './teamsSpeaking';
 import { streamErrorText } from './streamError';
 import { startStream, stopStream } from './teamsStream';
-import { Row, speakersOf, STATUS_LABEL, Transcript, Who } from './ui';
+import { Row, STATUS_LABEL, Who } from './ui';
 
 const LAG_WARN_MS = 20_000;
 /** The server ends a recording two minutes after the last check-in. */
@@ -19,6 +19,8 @@ const CHECK_IN_MS = 15_000;
 const STREAM_TAIL_MS = 5000;
 /** Teams says yes before the sound arrives; if it still isn't there after this, the button comes back. */
 const ARRIVES_MS = 25_000;
+const KEPT = 'Ses ve konuşulanların metni saklanmaz; yalnızca sonuçları içeren, kişi adı geçmeyen bir özet kalır. Özeti toplantıya katılanlar okuyabilir.';
+const SENT = 'Özeti yazması için metin, kayıt bitince Anthropic şirketinin yurt dışındaki Claude hizmetine gönderilir.';
 const noSubscription = () => () => undefined;
 
 export function MeetingPanel({ api, identity, me, onDetectMode }: { api: Api; identity: Identity; me?: Me; onDetectMode: (mode: DetectMode) => void }) {
@@ -169,11 +171,10 @@ export function MeetingPanel({ api, identity, me, onDetectMode }: { api: Api; id
     </section>}
   </div>;
 
-  const names = speakersOf(current);
   const micText = micPhase === 'starting' || (followsMute && teams.status === 'waiting') ? 'Mikrofon açılıyor…'
     : current.status === 'paused' ? 'Duraklatıldı, konuşmanız yazılmıyor'
     : followsMute && !teams.speaking ? 'Dinliyor, şu an yazılacak konuşma yok'
-    : 'Dinliyor, konuşmanız yazıya geçiyor';
+    : 'Dinliyor, konuşmanız özete katılıyor';
 
   return <div className="n-view">
     <section className="n-recorder" aria-label="Kayıt">
@@ -184,12 +185,12 @@ export function MeetingPanel({ api, identity, me, onDetectMode }: { api: Api; id
       {recording && teamsSound !== 'off' && <div className="n-mic">
         {streamError ? <p className="n-alert" role="alert">{streamError}</p>
           : <p className="n-small n-muted" role="status">{current.status === 'paused' ? 'Duraklatıldı, konuşmalar yazılmıyor.'
-            : teamsSound === 'live' ? 'Teams sesi geliyor. Mikrofonu açık olanların konuşması yazıya geçiyor.'
+            : teamsSound === 'live' ? 'Teams sesi geliyor. Mikrofonu açık olanların konuşması özete katılıyor.'
             : 'Teams sesi bekleniyor. Gelene kadar hiçbir konuşma yazılmaz.'}</p>}
         {teamsSound === 'waiting' && current.youStarted && !streamAsked && <div><button onClick={() => void askForSound(current.id)}>Teams sesini başlat</button></div>}
       </div>}
       {recording && teamsSound !== 'off' && !current.youStarted && <div className="n-note n-more">
-        <p><b>{current.starterName} bu toplantıyı Teams sesinden yazıya geçiriyor.</b> Mikrofonunuz Teams'te açıkken söyledikleriniz, adınız yazılmadan metne girer. Metni toplantıya katılanlar okuyabilir. Ses saklanmaz.{me?.summaries && ' Kayıt bitince metin, özetlenmesi için Anthropic şirketinin Claude hizmetine gönderilir.'}</p>
+        <p><b>{current.starterName} bu toplantıyı Teams sesinden özetliyor.</b> Mikrofonunuz Teams'te açıkken söyledikleriniz özete katılır. {KEPT} {SENT}</p>
         <p className="n-small n-muted">İstemiyorsanız mikrofonunuzu kapalı tutun veya kaydı başlatana söyleyin.</p>
       </div>}
 
@@ -197,14 +198,14 @@ export function MeetingPanel({ api, identity, me, onDetectMode }: { api: Api; id
         {micError ? <p className="n-alert">{micError}</p>
           : followsMute && teams.status === 'error' ? <p className="n-alert">{signalErrorText(teams.error)}</p>
           : <><div className="n-level" aria-hidden="true"><span style={{ transform: `scaleX(${Math.min(1, level * 4)})` }} /></div><p className="n-small n-muted">{micText}</p></>}
-        {micMap?.stranger && <p className="n-small n-muted" role="status">Paneli açık olmayan biri konuşuyor. Konuşması yazılmaz ve sessizdeki kişiler daha zor ayırt edilir. Herkes paneli açıp onay verirse kayıt daha doğru olur.</p>}
+        {micMap?.stranger && <p className="n-small n-muted" role="status">Paneli açık olmayan biri konuşuyor. Konuşması özete katılmaz ve sessizdeki kişiler daha zor ayırt edilir. Herkes paneli açıp onay verirse kayıt daha doğru olur.</p>}
         {uploadFailures > 0 && <p className="n-small n-muted">{uploadFailures} konuşma parçası gönderilemedi.</p>}
       </div>}
 
       {recording && teamsSound === 'off' && !current.youJoined && <div className="n-note n-more">
-        <p><b>{current.starterName} bu toplantıyı kaydediyor.</b> Onay verirseniz yalnızca sizin mikrofonunuz yazıya çevrilir ve adınız ({me?.name ?? '…'}) metinde görünür. Metni toplantıya katılanlar okuyabilir. Ses saklanmaz.{me?.summaries && ' Kayıt bitince metin, özetlenmesi için Anthropic şirketinin Claude hizmetine gönderilir.'}</p>
+        <p><b>{current.starterName} bu toplantıyı özetliyor.</b> Onay verirseniz sizin mikrofonunuzdan gelen konuşma da özete katılır. {KEPT} {SENT}</p>
         <button className="n-primary" disabled={busy} onClick={() => void run(async () => setDetail(await api.join(current.id)))}>Onaylıyorum, katıl</button>
-        <p className="n-small n-muted">Onay vermezseniz konuşmanız yazılmaz.</p>
+        <p className="n-small n-muted">Onay vermezseniz konuşmanız özete katılmaz. Onay verenlerin adı bu panelde, yalnızca kayıt sürerken görünür.</p>
       </div>}
 
       {recording && current.youStarted && <div className="n-actions">
@@ -213,29 +214,17 @@ export function MeetingPanel({ api, identity, me, onDetectMode }: { api: Api; id
           : <button disabled={busy} onClick={() => void control('resume')}>Devam et</button>}
         <button className="n-stop" disabled={busy} onClick={() => void control('stop')}>Kaydı bitir</button>
       </div>}
-      {current.status === 'processing' && <p className="n-small n-muted">Son konuşmalar yazıya çevriliyor. Kayıt birazdan hazır olur.</p>}
-      {current.lagMs > LAG_WARN_MS && <p className="n-small n-muted" role="status">Metin yaklaşık {Math.round(current.lagMs / 1000)} saniye geriden geliyor.</p>}
+      {current.status === 'processing' && <p className="n-small n-muted">Son konuşmalar işleniyor. Ardından özet yazılır.</p>}
+      {recording && <p className="n-small n-muted" role="status">{current.heardAt ? `Son konuşma ${timeOf(current.heardAt)} saatinde alındı.` : 'Henüz konuşma alınmadı.'}</p>}
+      {current.lagMs > LAG_WARN_MS && <p className="n-small n-muted" role="status">Konuşmalar yaklaşık {Math.round(current.lagMs / 1000)} saniye geriden işleniyor.</p>}
 
       {teamsSound === 'off' && <div>
         <h3>Onay verenler ({current.participants.filter((p) => !p.leftAt).length})</h3>
-        <div className="n-people">{current.participants.map((p) => <Who key={p.name + p.consentedAt} name={p.name} index={names.indexOf(p.name)} left={Boolean(p.leftAt)} />)}</div>
+        <div className="n-people">{current.participants.map((p, i) => <Who key={p.name + p.consentedAt} name={p.name} index={i} left={Boolean(p.leftAt)} />)}</div>
         {recording && current.youJoined && !current.youStarted && <button className="n-text" disabled={busy} onClick={() => void run(async () => { await stopMic(); setDetail(await api.leave(current.id)); })}>Onayımı geri çek</button>}
       </div>}
     </section>
-    <LiveText session={current} />
-  </div>;
-}
-
-/** Follows the newest line unless the reader has scrolled up. */
-function LiveText({ session }: { session: Session }) {
-  const box = useRef<HTMLDivElement>(null);
-  const follow = useRef(true);
-  const count = session.segments?.length ?? 0;
-  useEffect(() => { if (follow.current && box.current) box.current.scrollTop = box.current.scrollHeight; }, [count, session.pendingChunks]);
-  return <div className="n-live-text" ref={box} role="log" aria-label="Canlı transkript" tabIndex={0}
-    onScroll={(e) => { const el = e.currentTarget; follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60; }}>
-    {count ? <Transcript session={session} /> : <p className="n-muted">Konuşulanlar birkaç saniye sonra burada görünür.</p>}
-    {session.pendingChunks > 0 && <p className="n-small n-muted">Yazıya çevriliyor…</p>}
+    <p className="n-kept n-muted n-small">{(current.youStarted || current.youJoined) && `${KEPT} `}Toplantı bitince özet burada ve kenar çubuğundaki Toplantı Notları'nda görünür.</p>
   </div>;
 }
 
@@ -249,27 +238,29 @@ function Start({ title, busy, summaries, canStream, onStart }: { title?: string;
     {title && <h2>{title}</h2>}
     {canStream && <fieldset className="n-choice">
       <legend>Ses kaynağı</legend>
-      <label><input type="radio" name="source" checked={!teams} onChange={() => choose(false)} /><span><b>Mikrofonlar</b><br /><span className="n-small n-muted">Onay verenlerin konuşması, adlarıyla yazılır.</span></span></label>
-      <label><input type="radio" name="source" checked={teams} onChange={() => choose(true)} /><span><b>Teams sesi</b><br /><span className="n-small n-muted">Toplantıda duyulan her konuşma, adlar olmadan yazılır. Toplantıyı düzenleyen başlatır.</span></span></label>
+      <label><input type="radio" name="source" checked={!teams} onChange={() => choose(false)} /><span><b>Mikrofonlar</b><br /><span className="n-small n-muted">Yalnızca onay verenlerin konuşması özetlenir.</span></span></label>
+      <label><input type="radio" name="source" checked={teams} onChange={() => choose(true)} /><span><b>Teams sesi</b><br /><span className="n-small n-muted">Toplantıda duyulan her konuşma özetlenir. Toplantıyı düzenleyen başlatır.</span></span></label>
     </fieldset>}
     {teams
-      ? <p>Mikrofonu açık olan herkesin konuşması yazıya çevrilir{summaries && ' ve toplantı bitince özetlenir'}. Paneli açmayanlar da yazılır, bu yüzden başlatmadan önce herkesin onayını alın.</p>
-      : <p>Onay verenlerin konuşması yazıya çevrilir{summaries && ' ve toplantı bitince özetlenir'}. Başlatmadan önce katılımcılara haber verin. Başlattığınızda kendi sesiniz için onay vermiş olursunuz.</p>}
-    <button className="n-primary" disabled={busy} onClick={() => onStart(teams)}>Kaydı başlat</button>
+      ? <p>Mikrofonu açık olan herkesin konuşması özetlenir. Paneli açmayanlar da buna dahildir, bu yüzden başlatmadan önce herkesin onayını alın.</p>
+      : <p>Onay verenlerin konuşması, toplantı bitince özetlenir. Başlatmadan önce katılımcılara haber verin. Başlattığınızda kendi sesiniz için onay vermiş olursunuz.</p>}
+    <p className="n-small n-muted">{KEPT}</p>
+    {!summaries && !busy && <p className="n-alert" role="alert">Sunucuda özet özelliği açık değil. Konuşulanlar saklanmadığı için kayıttan bir sonuç çıkmaz.</p>}
+    <button className="n-primary" disabled={busy || !summaries} onClick={() => onStart(teams)}>Kaydı başlat</button>
     <details><summary>Kayıt nasıl çalışır?</summary><div className="n-more n-small">
       {teams ? <>
-        <p>Teams, toplantının sesini kayıt boyunca şirket içindeki sunucuya gönderir. Başlatırken size izin sorar ve toplantıdaki herkese yayın yapıldığını bildirir.</p>
+        <p>Teams, toplantının sesini kayıt boyunca sunucumuza gönderir. Başlatırken size izin sorar ve toplantıdaki herkese yayın yapıldığını bildirir. Başlattıktan sonra sesin gelmesi 30 saniye sürebilir.</p>
         <p>Bu seste yalnızca mikrofonu açık olanlar vardır. Kimin konuştuğu bilinmez. Sizin mikrofonunuz ayrıca dinlenmez.</p>
-        <p>Ses saklanmaz. Metni, kayıt sırasında bu paneli açan herkes okuyabilir. Kaydı başlatan silebilir.</p>
-        {summaries && <p>Kayıt bitince metin, özetlenmesi için şirket dışındaki Claude hizmetine (Anthropic) gönderilir. Ses gönderilmez.</p>}
-        <p>Kimsenin paneli açık kalmazsa ve konuşma olmazsa kayıt iki dakika sonra kendiliğinden biter.</p>
       </> : <>
-        <p>Yalnızca onay verenlerin kendi mikrofonu yazıya çevrilir. Her katılımcı onayını kendi panelinden verir.</p>
-        <p>Ses şirket içindeki sunucuda yazıya çevrilir ve saklanmaz. Metni, kayıt sırasında bu paneli açan herkes okuyabilir; onay vermemiş olsa bile. Kaydı başlatan silebilir.</p>
-        {summaries && <p>Kayıt bitince metin ve konuşanların adları, özetlenmesi için şirket dışındaki Claude hizmetine (Anthropic) gönderilir. Ses gönderilmez.</p>}
-        <p>Teams'te mikrofonunuz kapalıyken konuşmanız yazılmaz. Ancak o sırada başka biri konuşuyorsa sizin sesiniz de yazıya geçebilir.</p>
-        <p>Toplantı boyunca bu paneli açık tutun. Panel kapanırsa mikrofonunuz dinlenmez. Onay veren kimsenin paneli açık kalmazsa kayıt iki dakika sonra kendiliğinden biter.</p>
+        <p>Yalnızca onay verenlerin kendi mikrofonu dinlenir. Her katılımcı onayını kendi panelinden verir. Onay verenlerin adı yalnızca kayıt sürerken görünür, kayıt bitince silinir.</p>
+        <p>Teams'te mikrofonunuz kapalıyken konuşmanız alınmaz. Ancak o sırada başka biri konuşuyorsa sizin sesiniz de alınabilir.</p>
       </>}
+      <p>Ses yazıya çevrilir çevrilmez silinir. Metin yalnızca sunucunun belleğinde durur, diske yazılmaz ve özet yazılınca silinir; özet yazılamazsa en geç 24 saat sonra.</p>
+      <p>{SENT} Metinde konuşma sırasında geçen adlar bulunabilir. Ses gönderilmez.</p>
+      <p>Özetten kişi adları ve kişisel bilgiler çıkarılır, ama yapay zekâ hata yapabilir. Paylaşmadan önce okuyun. Kaydı başlatan özeti silebilir.</p>
+      {teams
+        ? <p>Kimsenin paneli açık kalmazsa ve konuşma olmazsa kayıt iki dakika sonra kendiliğinden biter.</p>
+        : <p>Toplantı boyunca bu paneli açık tutun. Panel kapanırsa mikrofonunuz dinlenmez. Onay veren kimsenin paneli açık kalmazsa kayıt iki dakika sonra kendiliğinden biter.</p>}
     </div></details>
   </section>;
 }

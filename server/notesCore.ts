@@ -1,6 +1,6 @@
 // Pure session rules for the meeting-notes backend. No I/O: the repository loads a
 // session, applies one of these functions, and writes it back in a transaction.
-// Sessions keep text, never sound.
+// Sessions keep neither sound nor what was said.
 
 export const SAMPLE_RATE = 16_000;
 export const MAX_UTTERANCE_SECONDS = 20;
@@ -29,6 +29,9 @@ export interface Session {
   failedChunks: number;
   /** Written from the meeting's own sound, which Teams streams here (streams.ts): everyone's words, no names, no microphones. */
   teamsSound: boolean;
+  /** When something was last written down, and how much so far. The words themselves are only in memory (words.ts). */
+  heardAt?: string;
+  heardChars: number;
 }
 
 export class NotesError extends Error {
@@ -54,7 +57,7 @@ export function newSession(input: Record<string, unknown>, at: Date, id: string)
   return {
     id, meetingKey, title: clean(input.title, 120) || 'Adsız toplantı', category: clean(input.category, 40) || 'Genel', terms: cleanTerms(input.terms),
     starterKey, starterName, noticeConfirmedAt: now, startedAt: now, status: 'recording', pausedMs: 0,
-    participants: [{ userKey: starterKey, name: starterName, consentedAt: now }], pendingChunks: 0, failedChunks: 0, teamsSound: input.teamsSound === true,
+    participants: [{ userKey: starterKey, name: starterName, consentedAt: now }], pendingChunks: 0, failedChunks: 0, teamsSound: input.teamsSound === true, heardChars: 0,
   };
 }
 
@@ -141,18 +144,4 @@ export function encodeWav(pcm: Int16Array, sampleRate = SAMPLE_RATE): Uint8Array
   text(36, 'data'); view.setUint32(40, data, true);
   new Int16Array(buffer, 44).set(pcm);
   return new Uint8Array(buffer);
-}
-
-export function transcriptText(session: Session, segments: Array<{ speaker: string; offsetMs: number; text: string }>) {
-  const stamp = (ms: number) => {
-    const s = Math.floor(ms / 1000);
-    return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
-  };
-  return [
-    session.title,
-    `Başlangıç: ${session.startedAt}${session.endedAt ? ` · Bitiş: ${session.endedAt}` : ''}`,
-    session.teamsSound ? 'Toplantının kendi sesinden yazıldı, konuşan adları yok.' : `Onay veren katılımcılar: ${session.participants.map((p) => p.name).join(', ')}`,
-    '',
-    ...segments.map((s) => `[${stamp(s.offsetMs)}] ${s.speaker ? `${s.speaker}: ` : ''}${s.text}`),
-  ].join('\n');
 }

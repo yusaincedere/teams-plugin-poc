@@ -29,17 +29,3 @@ export function snippet(text: string, terms: string[], length = 150) {
   if (end < text.length) end = Math.max(text.lastIndexOf(' ', end), start + length / 2);
   return `${start ? '…' : ''}${text.slice(start, end).trim()}${end < text.length ? '…' : ''}`;
 }
-
-/** Who spoke most in each equal slice of the recording: a speaker number, or -1 for silence. */
-export function ribbon(segments: Array<{ speaker: number; offsetMs: number; durationMs: number }>, totalMs: number, slices: number) {
-  const slice = totalMs / slices;
-  const spoken = Array.from({ length: slices }, () => new Map<number, number>());
-  if (slice > 0) for (const s of segments) {
-    const end = Math.min(totalMs, s.offsetMs + s.durationMs);
-    for (let i = Math.floor(s.offsetMs / slice); i < slices && i * slice < end; i++) {
-      const ms = Math.min(end, (i + 1) * slice) - Math.max(s.offsetMs, i * slice);
-      spoken[i].set(s.speaker, (spoken[i].get(s.speaker) ?? 0) + ms);
-    }
-  }
-  return spoken.map((by) => [...by].reduce((best, next) => (next[1] > best[1] ? next : best), [-1, 0])[0]);
-}

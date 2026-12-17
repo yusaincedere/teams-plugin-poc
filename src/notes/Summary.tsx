@@ -1,39 +1,36 @@
-// What the meeting came to: the overview, then decisions and who does what, then the details.
+// What the meeting came to: the overview, then decisions and what is to be done, then the details. Never who said what.
 import type { Session } from './api';
-import { Conversation, Marked, speakersOf, Who } from './ui';
+import { Marked } from './ui';
 
-interface Props { session: Session; /** The server can write summaries. */ available?: boolean; /** Enough was said. */ enough: boolean; terms: string[]; onRequest: () => Promise<unknown> }
+interface Props { session: Session; /** The server can write summaries. */ available?: boolean; terms: string[]; onRequest: () => Promise<unknown> }
 
-export function Summary({ session, available, enough, terms, onRequest }: Props) {
-  const { summary } = session;
+export function Summary({ session, available, terms, onRequest }: Props) {
+  const { summary, canSummarize } = session;
   if (!summary?.content) {
     const note = (title: string, text: string, ask?: string) => <div className="n-nosummary" role="status">
-      <b>{title}</b><p>{text}</p>{ask && session.youStarted && <button className="n-primary" onClick={() => void onRequest()}>{ask}</button>}
+      <b>{title}</b><p>{text}</p>{ask && canSummarize && session.youStarted && <button className="n-primary" onClick={() => void onRequest()}>{ask}</button>}
     </div>;
     if (session.status !== 'done') return note('Özet, kayıt bitince yazılır', 'Kayıt bitip son konuşmalar yazıya çevrildiğinde özet burada görünür.');
-    if (summary?.waiting === 'budget') return note('Özet sırada bekliyor', 'Bu ayın özet bütçesi doldu. Bütçe açılınca özet kendiliğinden yazılır.');
+    if (summary?.waiting === 'budget') return note('Özet sırada bekliyor', 'Bu ayın özet bütçesi doldu. Konuşulanlar en fazla 24 saat bellekte tutulur; bütçe o zamana kadar açılmazsa özet yazılamaz.');
     if (summary?.status === 'queued' || summary?.status === 'writing') return note('Özet yazılıyor', 'Genellikle bir dakikadan kısa sürer. Sayfayı kapatabilirsiniz.');
-    if (!enough) return note('Özetlenecek kadar konuşma yok', 'Bu kayıtta çok az konuşma yazıya geçti.');
-    if (summary?.status === 'failed') return note('Özet yazılamadı', 'Transkript duruyor.', available ? 'Yeniden dene' : undefined);
-    return available
-      ? note('Bu toplantının özeti yok', session.youStarted ? 'Özet için metin, Claude hizmetine (Anthropic) gönderilir.' : 'Özeti, kaydı başlatan kişi isteyebilir.', 'Özet oluştur')
-      : note('Bu toplantının özeti yok', 'Sunucuda özet özelliği açık değil.');
+    if (summary?.status === 'failed') return canSummarize
+      ? note('Özet yazılamadı', session.youStarted ? 'Yeniden deneyebilirsiniz.' : 'Kaydı başlatan kişi yeniden deneyebilir.', available ? 'Yeniden dene' : undefined)
+      : note('Özet yazılamadı', 'Konuşulanlar saklanmadığı için artık yazılamaz.');
+    if (canSummarize && available) return note('Bu toplantının özeti yok', 'Özet için konuşulanların metni Claude hizmetine (Anthropic) gönderilir.', 'Özet oluştur');
+    return note('Bu toplantının özeti yok', 'Bu kayıtta özetlenecek kadar konuşma yazıya geçmedi veya özet özelliği kapalıydı.');
   }
 
-  const { overview, decisions, actions, topics, questions, conversation } = summary.content;
-  const names = speakersOf(session);
+  const { overview, decisions, actions, topics, questions } = summary.content;
   const text = (value: string) => <Marked text={value} terms={terms} />;
   const section = (title: string, lines: string[]) => lines.length > 0 && <section key={title}><h3>{text(title)}</h3><ul>{lines.map((line, i) => <li key={i}>{text(line)}</li>)}</ul></section>;
   return <div className="n-summary">
     <p className="n-overview">{text(overview)}</p>
     {section('Kararlar', decisions)}
-    {actions.length > 0 && <section><h3>Yapılacaklar</h3><ul className="n-todo">{actions.map(({ task, owner, due }, i) => <li key={i}>
-      <span>{text(task)}</span>
-      {(owner || due) && <span>{names.includes(owner) ? <Who name={owner} index={names.indexOf(owner)} /> : owner && <span>{owner}</span>}{due && <span className="n-muted">{due}</span>}</span>}
+    {actions.length > 0 && <section><h3>Yapılacaklar</h3><ul className="n-todo">{actions.map(({ task, due }, i) => <li key={i}>
+      <span>{text(task)}</span>{due && <span className="n-muted">{text(due)}</span>}
     </li>)}</ul></section>}
     {topics.map((topic) => section(topic.title, topic.points))}
     {section('Açık sorular', questions)}
-    {conversation && conversation.length > 0 && <Conversation session={session} turns={conversation} terms={terms} />}
-    <p className="n-muted n-small">Yapay zekâ yazdı, hata yapabilir. Emin olmak için transkripte bakın.</p>
+    <p className="n-muted n-small">Yapay zekâ yazdı, hata yapabilir. Kişi adı veya kişisel bilgi görürseniz paylaşmadan önce kaydı başlatana bildirin.</p>
   </div>;
 }

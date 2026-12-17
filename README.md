@@ -75,6 +75,6 @@ POC_TEST_HTTPS=1 npm run test:browser
 
 See [local verification](docs/verification.md) and the [preliminary verdict](docs/final-verdict.md).
 
-## Toplantı Notları (meeting transcription)
+## Toplantı Notları (meeting summaries)
 
-The `/teams/notes` route is an internal meeting-notes app. Consenting participants' microphones are cut into utterances by Silero VAD in the tab. The utterances are transcribed by self-hosted Whisper behind a fair Redis queue, and the result is stored as text in Postgres. Sign-in uses Teams SSO. See [deployment](docs/deployment.md) for local development, the Entra app registration, the Docker stack for Linux GPU servers, and sizing. The design is in [docs/superpowers/specs](docs/superpowers/specs/2026-12-13-production-transcription-design.md).
+The `/teams/notes` route is an internal meeting-notes app. Consenting participants' microphones are cut into utterances by Silero VAD in the tab. The utterances are transcribed by self-hosted Whisper behind a fair Redis queue, and the text stays in memory until Claude has written a summary of the outcomes. What was said is never stored, and the summary has no names. Sign-in uses Teams SSO. See [deployment](docs/deployment.md) for local development, the Entra app registration, the Docker stack for Linux GPU servers, and sizing. The design is in [docs/superpowers/specs](docs/superpowers/specs/2026-12-13-production-transcription-design.md).

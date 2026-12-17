@@ -21,7 +21,7 @@ All five must be running (see [deployment](deployment.md#5-local-development-thi
 3. **Join and open the panel.** In the meeting toolbar, open **Apps → Teams Lab Media**. The side panel shows *Toplantı Notları*, the yellow **TEST OTURUMU** label, and *Konuşma tanıma hazır*.
 4. **Start as host.** The panel shows the Teams meeting's own title. Tell the others, then click **Kaydı başlat**; that is also your own consent. Allow the microphone if Teams or macOS asks.
 5. **Second participant.** They open the same panel, see *Bu toplantı belgeleniyor*, tick consent and click **Onayla ve katıl**.
-6. **Talk in Turkish.** Each sentence appears in **Transkript** a few seconds after the speaker pauses.
+6. **Talk in Turkish.** The panel shows when the last speech was received. What was said is not shown or stored.
 7. **Stop.** Click **Kaydı bitir**. About 15 seconds later the recording appears under **Bu toplantının kayıtları** and in the sidebar. If everyone who accepted has closed the panel or left the meeting, the recording ends by itself after about two minutes. Its end time is when the last of them left. Reopening the panel before that continues it.
 
 ## Where the second participant can be
@@ -38,7 +38,7 @@ All five must be running (see [deployment](deployment.md#5-local-development-thi
 | Blank or error panel | Teams doesn't trust the `localhost` certificate. Open `https://localhost:5173/teams/notes` in Safari: if it warns, trust the certificate (mkcert, see README) |
 | "Teams oturum açma başarısız…" | The API isn't running with `NOTES_DEV_AUTH=1` |
 | "Mikrofon izni verilmedi…" | This Teams client doesn't give the meeting side panel the microphone. This is the key finding. Note the Teams version (About) and whether it was the desktop or web client |
-| Text never appears, "Tanıma sunucusu çalışmıyor" | The worker or engine is not running |
+| "Henüz konuşma alınmadı" stays, "Tanıma sunucusu çalışmıyor" | The worker or engine is not running |
 
 ## Adding it to meetings by default
 
@@ -73,7 +73,7 @@ Inside a live meeting the panel sends only speech that Teams itself reports (`re
 
 **Teams sesi** (package 1.6.0 or later) is a separate kind of recording. The panel asks Teams to stream the meeting to our server, the same way Teams streams to YouTube, and only that sound is written. No microphone is used. **Mikrofonlar** is the recording described above and has nothing to do with the stream.
 
-- The sound is what everyone in the meeting hears: all unmuted people mixed together. Teams doesn't say who is speaking, so the text and the summary have no names.
+- The sound is what everyone in the meeting hears: all unmuted people mixed together. Teams doesn't say who is speaking, so nobody can be told apart.
 - It includes people who don't have the panel open, and nobody accepts in the panel. Get everyone's consent before starting. Teams shows everyone that the meeting is being streamed.
 - `server/streams.ts` receives the stream, `server/listener.ts` cuts it into sentences with the same speech detector as the tab. The sound stays in memory and is never saved. Silence is dropped.
 - Measured on 2026-12-17 in Teams desktop: the stream is silent while muted, and about 2.4 s late. Pausing and ending take that into account.

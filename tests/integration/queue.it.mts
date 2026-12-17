@@ -20,7 +20,7 @@ beforeEach(async () => {
 });
 
 const job = (sessionId: string, n = 0): NewJob => ({
-  sessionId, meetingKey: `m-${sessionId}`, speakerKey: 'spk', speaker: 'Ece', offsetMs: n * 1000, durationMs: 900, rms: 0.1, audio: Buffer.from([n, 1, 2, 3]),
+  sessionId, meetingKey: `m-${sessionId}`, speakerKey: 'spk', offsetMs: n * 1000, durationMs: 900, rms: 0.1, audio: Buffer.from([n, 1, 2, 3]),
 });
 
 test('claims rotate between sessions so a busy meeting cannot starve another', { skip: !redis }, async () => {
@@ -38,7 +38,7 @@ test('claimed job carries its audio and metadata; ack removes it', { skip: !redi
   const c = await q.claim(2000);
   assert.ok(c?.kind === 'job');
   assert.deepEqual([...c.job.audio], [7, 1, 2, 3]);
-  assert.equal(c.job.speaker, 'Ece');
+  assert.equal(c.job.speakerKey, 'spk');
   assert.equal(c.job.enqueuedAt, 1000);
   await q.ack(c.job.id);
   assert.equal(await q.claim(3000), null);

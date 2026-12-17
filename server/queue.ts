@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import type { Redis } from 'ioredis';
 
 export interface JobMeta {
-  sessionId: string; meetingKey: string; speakerKey: string; speaker: string;
+  sessionId: string; meetingKey: string; speakerKey: string;
   offsetMs: number; durationMs: number; rms: number;
 }
 export interface NewJob extends JobMeta { audio: Buffer }

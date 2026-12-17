@@ -3,13 +3,10 @@
 // workers can share one database safely.
 import { readdirSync, readFileSync } from 'node:fs';
 import pg from 'pg';
-import { findDuplicate } from './dedup.ts';
-import { ribbon, snippet } from './search.ts';
+import { snippet } from './search.ts';
 import { MIN_SUMMARY_CHARS, searchText, type SummaryContent } from './summaryCore.ts';
 import { clean, NotesError, STOP_GRACE_MS, type Participant, type Session } from './notesCore.ts';
 
-export interface NewSegment { sessionId: string; speakerKey: string; speaker: string; offsetMs: number; durationMs: number; text: string; rms: number }
-export interface Segment { id: number; speakerKey: string; speaker: string; offsetMs: number; durationMs: number; text: string; rms: number }
 export interface Summary { status: 'queued' | 'writing' | 'ready' | 'failed'; waiting?: 'budget'; content?: SummaryContent }
 export interface AuditEntry { userKey?: string; action: string; sessionId?: string; meetingKey?: string; detail?: unknown }
 
@@ -22,18 +19,15 @@ function toSession(row: Row, participants: Row[]): Session {
     starterKey: String(row.starter_key), starterName: String(row.starter_name), noticeConfirmedAt: iso(row.notice_confirmed_at)!,
     startedAt: iso(row.started_at)!, endedAt: iso(row.ended_at), status: row.status as Session['status'], pausedMs: Number(row.paused_ms),
     pausedAt: iso(row.paused_at), pendingChunks: Number(row.pending_chunks), failedChunks: Number(row.failed_chunks), teamsSound: row.teams_sound === true,
+    heardAt: iso(row.heard_at), heardChars: Number(row.heard_chars),
     participants: participants.map((p): Participant => ({ userKey: String(p.user_key), name: String(p.name), consentedAt: iso(p.consented_at)!, leftAt: iso(p.left_at) })),
   };
 }
 
-const toSegment = (r: Row): Segment => ({
-  id: Number(r.id), speakerKey: String(r.speaker_key), speaker: String(r.speaker), offsetMs: Number(r.offset_ms), durationMs: Number(r.duration_ms), text: String(r.text), rms: Number(r.rms),
-});
-
 /** A server that takes longer than this for one summary has stopped. */
 const SUMMARY_TIMEOUT = '15 minutes';
 const THIS_MONTH = `at >= date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`;
-const ENOUGH_TEXT = `(SELECT COALESCE(sum(length(text)), 0) FROM segments g WHERE g.session_id = s.id AND NOT g.dropped) >= ${MIN_SUMMARY_CHARS}`;
+const ENOUGH_TEXT = `s.heard_chars >= ${MIN_SUMMARY_CHARS}`;
 
 const pgCode = (error: unknown) => (error as { code?: string }).code;
 
@@ -139,16 +133,14 @@ export function createRepo(pool: pg.Pool) {
     },
 
     async listForMeeting(meetingKey: string) {
-      const { rows } = await pool.query(
-        `SELECT s.*, (SELECT count(*) FROM segments g WHERE g.session_id = s.id AND NOT g.dropped)::int AS segment_count
-         FROM sessions s WHERE meeting_key = $1 ORDER BY started_at DESC LIMIT 50`, [meetingKey]);
+      const { rows } = await pool.query('SELECT * FROM sessions WHERE meeting_key = $1 ORDER BY started_at DESC LIMIT 50', [meetingKey]);
       const people = rows.length ? (await pool.query('SELECT * FROM participants WHERE session_id = ANY($1) ORDER BY consented_at, user_key', [rows.map((r) => r.id)])).rows : [];
-      return rows.map((r) => ({ ...toSession(r, people.filter((p) => p.session_id === r.id)), segmentCount: Number(r.segment_count) }));
+      return rows.map((r) => toSession(r, people.filter((p) => p.session_id === r.id)));
     },
 
     /**
      * One page of recordings, newest first: a meeting's, or every one this person attended, whether or not they were recorded.
-     * Every search word must appear in the title, the summary or the text.
+     * Every search word must appear in the title or the summary.
      */
     async library({ userKey, meetingKey, terms = [], before, limit = 50 }: { userKey: string; meetingKey?: string; terms?: string[]; before?: string; limit?: number }) {
       const { rows } = await pool.query(
@@ -156,40 +148,21 @@ export function createRepo(pool: pg.Pool) {
          WHERE ${meetingKey ? 's.meeting_key = $1' : 's.id IN (SELECT session_id FROM participants WHERE user_key = $1 UNION SELECT session_id FROM attendees WHERE user_key = $1)'}
            AND ($3::timestamptz IS NULL OR s.started_at < $3)
            AND NOT EXISTS (SELECT 1 FROM unnest($2::text[]) term WHERE strpos(tr_fold(s.title), term) = 0
-             AND NOT EXISTS (SELECT 1 FROM summaries m WHERE m.session_id = s.id AND strpos(tr_fold(m.search_text), term) > 0)
-             AND NOT EXISTS (SELECT 1 FROM segments g WHERE g.session_id = s.id AND NOT g.dropped AND strpos(tr_fold(g.text), term) > 0))
+             AND NOT EXISTS (SELECT 1 FROM summaries m WHERE m.session_id = s.id AND m.status = 'ready' AND strpos(tr_fold(m.search_text), term) > 0))
          ORDER BY s.started_at DESC LIMIT $4`, [meetingKey ?? userKey, terms, before ?? null, limit]);
       const ids = rows.map((r) => r.id as string);
       if (!ids.length) return [];
-      const [people, spoken, texts, summaries] = await Promise.all([
+      const [people, summaries] = await Promise.all([
         pool.query('SELECT * FROM participants WHERE session_id = ANY($1) ORDER BY consented_at, user_key', [ids]),
-        pool.query('SELECT session_id, speaker, offset_ms, duration_ms FROM segments WHERE session_id = ANY($1) AND NOT dropped ORDER BY offset_ms, id', [ids]),
-        // The best matching lines first, or simply the opening lines.
-        pool.query(
-          `SELECT * FROM (SELECT session_id, text, hits, row_number() OVER (PARTITION BY session_id ORDER BY hits DESC, offset_ms, id) AS n
-             FROM (SELECT g.*, (SELECT count(*) FROM unnest($2::text[]) term WHERE strpos(tr_fold(g.text), term) > 0)::int AS hits
-                   FROM segments g WHERE session_id = ANY($1) AND NOT dropped) g) ranked
-           WHERE n <= 4 ORDER BY session_id, n`, [ids, terms]),
         pool.query(
           `SELECT session_id, content->>'overview' AS overview, search_text, EXISTS (SELECT 1 FROM unnest($2::text[]) term WHERE strpos(tr_fold(search_text), term) > 0) AS hit
            FROM summaries WHERE session_id = ANY($1) AND status = 'ready'`, [ids, terms]),
       ]);
       return rows.map((r) => {
-        const session = toSession(r, people.rows.filter((p) => p.session_id === r.id));
-        const speakers = session.teamsSound ? [] : [...new Set(session.participants.map((p) => p.name))];
-        const segments = spoken.rows.filter((g) => g.session_id === r.id).map((g) => {
-          if (!speakers.includes(g.speaker as string)) speakers.push(g.speaker as string);
-          return { speaker: speakers.indexOf(g.speaker as string), offsetMs: Number(g.offset_ms), durationMs: Number(g.duration_ms) };
-        });
-        const lines = texts.rows.filter((t) => t.session_id === r.id);
         const summary = summaries.rows.find((m) => m.session_id === r.id);
-        const spokenText = lines[0]?.hits ? lines[0].text as string : lines.map((t) => t.text as string).join(' ');
-        const length = session.endedAt ? Date.parse(session.endedAt) - Date.parse(session.startedAt) - session.pausedMs : 0;
         return {
-          session, speakers,
-          // The summary, unless the search only matched what was said.
-          preview: snippet(summary && (summary.hit || !lines[0]?.hits) ? (summary.hit ? summary.search_text : summary.overview) as string : spokenText, terms),
-          ribbon: ribbon(segments, Math.max(length, ...segments.map((g) => g.offsetMs + g.durationMs)), 48),
+          session: toSession(r, people.rows.filter((p) => p.session_id === r.id)),
+          preview: summary ? snippet((summary.hit ? summary.search_text : summary.overview) as string, terms) : '',
         };
       });
     },
@@ -213,38 +186,9 @@ export function createRepo(pool: pg.Pool) {
       await pool.query('UPDATE sessions SET title = $2 WHERE id = $1', [id, title]);
     },
 
-    async segments(sessionId: string) {
-      const { rows } = await pool.query('SELECT * FROM segments WHERE session_id = $1 AND NOT dropped ORDER BY offset_ms, id', [sessionId]);
-      return rows.map(toSegment);
-    },
-
-    async recentText(sessionId: string, chars = 200) {
-      const { rows } = await pool.query('SELECT text FROM segments WHERE session_id = $1 AND NOT dropped ORDER BY offset_ms DESC, id DESC LIMIT 8', [sessionId]);
-      return rows.reverse().map((r) => r.text as string).join(' ').slice(-chars);
-    },
-
-    /** Stores a transcribed segment; if another participant's laptop already sent the same speech, keeps only the louder copy. */
-    async insertSegment(seg: NewSegment) {
-      return tx(pool, async (c) => {
-        await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [seg.sessionId]);
-        const { rows } = await c.query(
-          `SELECT * FROM segments WHERE session_id = $1 AND NOT dropped AND speaker_key <> $2
-           AND offset_ms < $3::int + $4::int + 1500 AND offset_ms + duration_ms > $3::int - 1500`,
-          [seg.sessionId, seg.speakerKey, seg.offsetMs, seg.durationMs]);
-        const dup = findDuplicate(seg, rows.map(toSegment));
-        const droppedIds: number[] = [];
-        if (dup?.keep === 'candidate') {
-          await c.query('UPDATE segments SET dropped = true WHERE id = $1', [dup.existing.id]);
-          droppedIds.push(dup.existing.id!);
-        }
-        const inserted = await c.query(
-          `INSERT INTO segments (session_id, speaker_key, speaker, offset_ms, duration_ms, text, rms, dropped)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
-          [seg.sessionId, seg.speakerKey, seg.speaker, seg.offsetMs, seg.durationMs, seg.text, seg.rms, dup?.keep === 'existing']);
-        const id = Number(inserted.rows[0].id);
-        if (dup?.keep === 'existing') droppedIds.push(id);
-        return { id, droppedIds };
-      });
+    /** Something was said and written down; the words themselves are in words.ts. */
+    async heard(sessionId: string, chars: number) {
+      await pool.query('UPDATE sessions SET heard_at = now(), heard_chars = heard_chars + $2 WHERE id = $1', [sessionId, chars]);
     },
 
     async addPending(sessionId: string) {
@@ -255,14 +199,15 @@ export function createRepo(pool: pg.Pool) {
       await pool.query('UPDATE sessions SET pending_chunks = GREATEST(0, pending_chunks - 1), failed_chunks = failed_chunks + $2 WHERE id = $1', [sessionId, failed ? 1 : 0]);
     },
 
-    /** Marks stopped sessions done and, when summaries are on, queues theirs; returns the meeting keys that changed. */
+    /** Marks stopped sessions done and, when summaries are on, queues theirs. Names are only needed until then. */
     async settleDue({ now = new Date(), summaries = false }: { now?: Date; summaries?: boolean } = {}) {
       const { rows } = await pool.query(
-        `WITH s AS (UPDATE sessions SET status = 'done' WHERE status = 'processing' AND pending_chunks = 0 AND ended_at <= $1 RETURNING id, meeting_key),
-           queued AS (INSERT INTO summaries (session_id) SELECT id FROM s WHERE $2 AND ${ENOUGH_TEXT} ON CONFLICT DO NOTHING)
-         SELECT meeting_key FROM s`,
+        `WITH s AS (UPDATE sessions SET status = 'done', starter_name = '' WHERE status = 'processing' AND pending_chunks = 0 AND ended_at <= $1 RETURNING id, meeting_key, heard_chars),
+           names AS (UPDATE participants SET name = '' WHERE session_id IN (SELECT id FROM s)),
+           queued AS (INSERT INTO summaries (session_id) SELECT id FROM s WHERE $2 AND ${ENOUGH_TEXT} ON CONFLICT DO NOTHING RETURNING session_id)
+         SELECT id, meeting_key, EXISTS (SELECT 1 FROM queued WHERE session_id = id) AS summarizing FROM s`,
         [new Date(now.getTime() - STOP_GRACE_MS), summaries]);
-      return rows.map((r) => r.meeting_key as string);
+      return rows.map((r) => ({ id: r.id as string, meetingKey: r.meeting_key as string, summarizing: r.summarizing as boolean }));
     },
 
     /**
@@ -272,8 +217,7 @@ export function createRepo(pool: pg.Pool) {
     async closeAbandoned(idleMs: number, now = new Date()) {
       const { rows } = await pool.query(
         `UPDATE sessions s SET status = 'processing', ended_at = COALESCE(s.paused_at, a.last_at), paused_at = NULL
-         FROM (SELECT id, GREATEST(started_at, paused_at,
-             (SELECT max(created_at) FROM segments g WHERE g.session_id = sessions.id),
+         FROM (SELECT id, GREATEST(started_at, paused_at, heard_at,
              (SELECT max(GREATEST(consented_at, left_at)) FROM participants p WHERE p.session_id = sessions.id),
              (SELECT max(a.seen_at) FROM attendees a LEFT JOIN participants p ON p.session_id = a.session_id AND p.user_key = a.user_key
                WHERE a.session_id = sessions.id AND (sessions.teams_sound OR (p.user_key IS NOT NULL AND p.left_at IS NULL)))) AS last_at
@@ -284,13 +228,19 @@ export function createRepo(pool: pg.Pool) {
 
     async summary(sessionId: string): Promise<Summary | undefined> {
       const { rows: [row] } = await pool.query('SELECT status, waiting, content FROM summaries WHERE session_id = $1', [sessionId]);
-      return row && { status: row.status, waiting: row.status === 'queued' && row.waiting ? row.waiting : undefined, content: row.content ?? undefined };
+      return row && { status: row.status, waiting: row.status === 'queued' && row.waiting ? row.waiting : undefined, content: row.status === 'ready' ? row.content : undefined };
+    },
+
+    /** A summary from before only outcomes were kept, to be written again. Never shown. */
+    async oldSummary(sessionId: string) {
+      const { rows: [row] } = await pool.query(`SELECT content FROM summaries WHERE session_id = $1 AND status <> 'ready'`, [sessionId]);
+      return (row?.content ?? undefined) as SummaryContent | undefined;
     },
 
     /** Queues a summary that is missing or failed; false if there is one already or too little was said. */
     async requestSummary(sessionId: string) {
       const { rowCount } = await pool.query(
-        `INSERT INTO summaries (session_id) SELECT id FROM sessions s WHERE id = $1 AND ${ENOUGH_TEXT}
+        `INSERT INTO summaries (session_id) SELECT id FROM sessions s WHERE id = $1 AND (${ENOUGH_TEXT} OR EXISTS (SELECT 1 FROM summaries m WHERE m.session_id = s.id AND m.content IS NOT NULL))
          ON CONFLICT (session_id) DO UPDATE SET status = 'queued', tries = 0, waiting = NULL, requested_at = now(), next_try_at = now() WHERE summaries.status = 'failed'`, [sessionId]);
       return Boolean(rowCount);
     },
@@ -363,7 +313,7 @@ export function createRepo(pool: pg.Pool) {
         [e.userKey ?? null, e.action, e.sessionId ?? null, e.meetingKey ?? null, e.detail === undefined ? null : JSON.stringify(e.detail)]);
     },
 
-    /** Deletes finished sessions (and their segments) older than the retention period. */
+    /** Deletes finished sessions older than the retention period. */
     async sweep(retentionDays: number, now = new Date()) {
       const { rowCount } = await pool.query(`DELETE FROM sessions WHERE status = 'done' AND started_at < $1`, [new Date(now.getTime() - retentionDays * 86_400_000)]);
       return rowCount ?? 0;

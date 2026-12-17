@@ -79,7 +79,7 @@ function Glossary({ api }: { api: Api }) {
   };
   return <section>
     <h3>Şirket sözlüğü</h3>
-    <p className="n-muted n-small">Ürün, proje ve kişi adlarını her satıra bir tane yazın. Konuşma tanıma bu adları daha doğru yazar.</p>
+    <p className="n-muted n-small">Ürün, proje ve ekip adlarını her satıra bir tane yazın. Kişi adı yazmayın. Konuşma tanıma bu adları daha doğru yazar.</p>
     <textarea rows={8} aria-label="Şirket sözlüğü" value={text} disabled={state === 'loading'} onChange={(e) => { setText(e.target.value); setState('idle'); }} />
     <div className="n-actions"><button className="n-primary" disabled={state === 'saving' || state === 'loading'} onClick={() => void save()}>Kaydet</button>
       {state === 'saved' && <span className="n-muted" role="status">Kaydedildi</span>}{state === 'error' && <span className="n-live" role="alert">Sözlüğe ulaşılamadı, yeniden deneyin</span>}</div>

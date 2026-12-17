@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fold, marks, ribbon, searchTerms, snippet } from '../server/search.ts';
+import { fold, marks, searchTerms, snippet } from '../server/search.ts';
 import { dayLabel, groupByDay } from '../src/notes/format.ts';
 
 test('search ignores case and Turkish letters, and keeps text positions', () => {
@@ -22,13 +22,6 @@ test('a snippet shows the text around the first match', () => {
   assert.match(s, /^….*kritik hata.*…$/);
   assert.ok(s.length < 170, String(s.length));
   assert.equal(snippet('kısa metin', ['metin']), 'kısa metin');
-});
-
-test('the ribbon gives each slice to whoever spoke most in it', () => {
-  const seg = (speaker: number, offsetMs: number, durationMs: number) => ({ speaker, offsetMs, durationMs });
-  assert.deepEqual(ribbon([seg(0, 0, 50), seg(1, 50, 25)], 100, 4), [0, 0, 1, -1]);
-  assert.deepEqual(ribbon([], 100, 3), [-1, -1, -1]);
-  assert.deepEqual(ribbon([seg(0, 0, 10)], 0, 2), [-1, -1], 'no length yet');
 });
 
 test('recordings are grouped by day, newest first', () => {

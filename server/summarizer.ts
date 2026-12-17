@@ -3,12 +3,14 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { SummaryError, type SummaryWriter } from './claude.ts';
 import type { Repo } from './db.ts';
+import { summaryText } from './summaryCore.ts';
+import type { Words } from './words.ts';
 
 const MAX_TRIES = 3;
 
-export interface SummarizerOptions { repo: Repo; writer: SummaryWriter; capUsd: number; onChange: (meetingKey: string, sessionId: string) => Promise<unknown>; idleMs?: number; retryMs?: number }
+export interface SummarizerOptions { repo: Repo; words: Words; writer: SummaryWriter; capUsd: number; onChange: (meetingKey: string, sessionId: string) => Promise<unknown>; idleMs?: number; retryMs?: number }
 
-export function startSummarizer({ repo, writer, capUsd, onChange, idleMs = 2000, retryMs = 30_000 }: SummarizerOptions) {
+export function startSummarizer({ repo, words, writer, capUsd, onChange, idleMs = 2000, retryMs = 30_000 }: SummarizerOptions) {
   const abort = new AbortController();
   const changed = (meetingKey: string, id: string) => onChange(meetingKey, id).catch(() => undefined);
 
@@ -18,8 +20,11 @@ export function startSummarizer({ repo, writer, capUsd, onChange, idleMs = 2000,
     if (!job) return false;
     const { session, tries } = job;
     if (tries > MAX_TRIES) { await repo.failSummary(session.id); await changed(session.meetingKey, session.id); return true; } // the server stopped during every try
-    const [segments, glossary] = await Promise.all([repo.segments(session.id), repo.glossary()]);
-    const input = { title: session.title, startedAt: session.startedAt, terms: [...new Set([...session.terms, ...glossary])], segments };
+    const [said, old, glossary] = await Promise.all([words.text(session.id), repo.oldSummary(session.id), repo.glossary()]);
+    // The words are only in memory, so after a restart or a long wait for budget there may be nothing left.
+    if (!said && !old) { await repo.failSummary(session.id); await changed(session.meetingKey, session.id); return true; }
+    const source = said ? { source: 'speech' as const, text: said } : { source: 'summary' as const, text: summaryText(session.title, old!) };
+    const input = { title: session.title, startedAt: session.startedAt, terms: [...new Set([...session.terms, ...glossary])], ...source };
     const spend = await repo.reserveSpend({ sessionId: session.id, model: writer.model, usd: writer.worstCaseUsd(input), capUsd });
     if (!spend) {
       await repo.postponeSummary(session.id, retryMs, 'budget');
@@ -31,6 +36,7 @@ export function startSummarizer({ repo, writer, capUsd, onChange, idleMs = 2000,
       const { content, ...cost } = await writer.write(input, abort.signal);
       await repo.settleSpend(spend, cost);
       await repo.finishSummary(session.id, writer.model, content);
+      await words.forget(session.id);
     } catch (error) {
       const known = error instanceof SummaryError ? error : new SummaryError((error as Error).message, { retry: false });
       console.error('Summary failed:', known.message);

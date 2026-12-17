@@ -8,11 +8,13 @@ import { openDb, type Repo } from '../../server/db.ts';
 import { createNotesServer } from '../../server/api.ts';
 import { JobQueue } from '../../server/queue.ts';
 import { startWorker } from '../../server/worker.ts';
+import { createWords, type Words } from '../../server/words.ts';
 
 const ready = Boolean(process.env.DATABASE_URL && process.env.REDIS_URL);
 let repo: Repo;
 let redis: Redis;
 let sub: Redis;
+let words: Words;
 let api: Server;
 let engine: Server;
 let worker: { stop: () => Promise<void> };
@@ -35,6 +37,7 @@ before(async () => {
     res.end(JSON.stringify({ text: 'Merhaba dünya', segments: [{ avg_logprob: -0.2, no_speech_prob: 0.05 }] }));
   });
   await new Promise<void>((r) => engine.listen(0, '127.0.0.1', r));
+  words = createWords(redis, { prefix });
   const queue = new JobQueue(redis, { prefix: `${prefix}q:` });
   const auth = createAuth({ audiences: [], devAuth: true, admins: ['admin-user-0001'] });
   api = createNotesServer({ repo, redis, sub, queue, auth, keyPrefix: prefix, model: 'stub', language: 'tr', testSignIn: true });
@@ -72,7 +75,7 @@ function speech(seconds: number) {
   return Buffer.from(pcm.buffer);
 }
 
-test('full flow: start, consent, utterance, live event, transcript, stop', { skip: !ready }, async () => {
+test('full flow: start, consent, utterance, live event, stop, and the words stay out of every answer', { skip: !ready }, async () => {
   assert.equal((await fetch(`${base}/api/sessions?meeting=${meeting}`)).status, 401, 'sign-in is required');
   const me = await (await json('/api/me', host)).json();
   assert.equal(me.name, 'Host');
@@ -100,10 +103,12 @@ test('full flow: start, consent, utterance, live event, transcript, stop', { ski
   let detail;
   for (let i = 0; i < 100; i++) {
     detail = await (await json(`/api/sessions/${session.id}`, host)).json();
-    if (detail.segments.length && detail.pendingChunks === 0) break; // the text lands just before the counter drops
+    if (detail.heardAt && detail.pendingChunks === 0) break;
     await sleep(50);
   }
-  assert.deepEqual(detail.segments.map((s: { speaker: string; text: string }) => [s.speaker, s.text]), [['Ece', 'Merhaba dünya']]);
+  assert.equal(await words.text(session.id), 'Merhaba dünya', 'in memory until the summary is written');
+  assert.doesNotMatch(JSON.stringify(detail), /Merhaba/);
+  for (const path of ['', 'transcript.txt']) assert.doesNotMatch(await (await json(`/api/sessions/${session.id}/${path}`, host)).text(), /Merhaba/);
   assert.equal(detail.pendingChunks, 0);
   assert.match(engineCalls[0], /Kafka/, 'session terms reach the engine prompt');
   await sleep(100);
@@ -116,41 +121,43 @@ test('full flow: start, consent, utterance, live event, transcript, stop', { ski
   assert.equal((await json(`/api/sessions/${session.id}/control`, guest, { action: 'stop' })).status, 403);
   const stopped = await (await json(`/api/sessions/${session.id}/control`, host, { action: 'stop' })).json();
   assert.equal(stopped.status, 'processing');
-  const text = await (await call(`/api/sessions/${session.id}/transcript.txt`, host)).text();
-  assert.match(text, /Ece: Merhaba dünya/);
+  await repo.pool.query(`UPDATE sessions SET ended_at = now() - interval '1 minute' WHERE id = $1`, [session.id]);
+  for (let i = 0; i < 100 && await words.held(session.id); i++) await sleep(50);
+  assert.equal(await words.held(session.id), false, 'without a summary to write, the words are dropped right away');
+  const after = await (await json(`/api/sessions/${session.id}`, guest)).json();
+  assert.equal(after.status, 'done');
+  assert.doesNotMatch(JSON.stringify(after), /Ece/, 'no names once it is over');
   const audit = await repo.pool.query('SELECT action FROM audit_log ORDER BY id');
-  assert.deepEqual(audit.rows.map((r) => r.action), ['start', 'join', 'control:stop', 'download']);
+  assert.deepEqual(audit.rows.map((r) => r.action), ['start', 'join', 'control:stop']);
   await reader.cancel();
 });
 
-test('library: own recordings from every meeting, searchable by title and text, hidden from others', { skip: !ready }, async () => {
+test('library: own recordings from every meeting, searchable by title and summary, hidden from others', { skip: !ready }, async () => {
   const ada = as('ada-user-00001', 'Ada');
   const can = as('can-user-00001', 'Can');
   const stranger = as('str-user-00001', 'Yabancı');
-  const make = async (meetingKey: string, title: string, lines: string[]) => {
+  const make = async (meetingKey: string, title: string, overview: string) => {
     const s = await (await json('/api/sessions', ada, { meetingKey, title, noticeConfirmed: true })).json();
-    for (const [i, text] of lines.entries()) await repo.insertSegment({ sessionId: s.id, speakerKey: s.id, speaker: 'Ada', offsetMs: i * 5000, durationMs: 4000, text, rms: 0.1 });
+    await repo.pool.query('INSERT INTO summaries (session_id) VALUES ($1)', [s.id]);
+    await repo.finishSummary(s.id, 'stub', { overview, decisions: [], actions: [], topics: [], questions: [] });
     return s.id as string;
   };
-  const one = await make('library-meeting-1', 'Ödeme planı', ['Kafka geçişini konuştuk']);
-  const two = await make('library-meeting-2', 'Haftalık', ['İstanbul ofisi %50 doldu', 'başka konu']);
+  const one = await make('library-meeting-1', 'Ödeme planı', 'Kafka geçişi konuşuldu');
+  const two = await make('library-meeting-2', 'Haftalık', 'İstanbul ofisi %50 doldu');
   await json(`/api/sessions/${two}/participants`, can, { consent: true });
-  const find = async (who: Record<string, string>, query = '') => (await (await json(`/api/library?${query}`, who)).json()) as Array<{ id: string; preview: string; speakers: string[]; ribbon: number[]; segments?: unknown; starterKey?: string }>;
+  const find = async (who: Record<string, string>, query = '') => (await (await json(`/api/library?${query}`, who)).json()) as Array<{ id: string; preview: string; starterKey?: string }>;
 
   assert.deepEqual((await find(ada)).map((s) => s.id), [two, one], 'newest first');
   assert.deepEqual((await find(can)).map((s) => s.id), [two], 'only where this person took part');
   assert.deepEqual(await find(stranger), []);
   assert.deepEqual((await find(ada, 'q=odeme')).map((s) => s.id), [one], 'title');
   const hit = await find(ada, `q=${encodeURIComponent('ISTANBUL')}`);
-  assert.deepEqual(hit.map((s) => s.id), [two], 'text');
+  assert.deepEqual(hit.map((s) => s.id), [two], 'summary');
   assert.match(hit[0].preview, /İstanbul ofisi/);
-  assert.deepEqual((await find(ada, `q=${encodeURIComponent('odeme kafka')}`)).map((s) => s.id), [one], 'one word in the title, one in the text');
+  assert.deepEqual((await find(ada, `q=${encodeURIComponent('odeme kafka')}`)).map((s) => s.id), [one], 'one word in the title, one in the summary');
   assert.deepEqual((await find(ada, `q=${encodeURIComponent('%')}`)).map((s) => s.id), [two], 'a percent sign is just a character');
   assert.deepEqual(await find(ada, 'q=yokboyle'), []);
   assert.deepEqual((await find(ada, 'meeting=library-meeting-1')).map((s) => s.id), [one]);
-  assert.equal(hit[0].ribbon.length, 48);
-  assert.deepEqual(hit[0].speakers, ['Ada', 'Can']);
-  assert.equal(hit[0].segments, undefined);
   assert.equal(hit[0].starterKey, undefined);
 
   assert.equal((await json(`/api/sessions/${two}`, can, { title: 'X' }, 'PATCH')).status, 403, 'only the starter renames');
@@ -239,8 +246,8 @@ test('a sentence that waited for the mic map keeps its own time', { skip: !ready
   const s = await (await json('/api/sessions', host, { meetingKey: 'meeting-key-waited', title: 'Zaman', noticeConfirmed: true })).json();
   await sleep(2500);
   await call(`/api/sessions/${s.id}/utterances?waited=1000`, host, { method: 'POST', body: speech(1), headers: { 'content-type': 'application/octet-stream' } });
-  let detail;
-  for (let i = 0; i < 100; i++) { detail = await (await json(`/api/sessions/${s.id}`, host)).json(); if (detail.segments.length) break; await sleep(50); }
-  assert.ok(detail.segments[0].offsetMs >= 400 && detail.segments[0].offsetMs < 1200, String(detail.segments[0].offsetMs));
+  for (let i = 0; i < 100 && !await words.held(s.id); i++) await sleep(50);
+  const { offsetMs } = JSON.parse((await redis.lrange(`${prefix}words:${s.id}`, 0, -1))[0]) as { offsetMs: number };
+  assert.ok(offsetMs >= 400 && offsetMs < 1200, String(offsetMs));
   await json(`/api/sessions/${s.id}/control`, host, { action: 'stop' });
 });

@@ -5,21 +5,23 @@ import type { TokenSource } from './auth';
 
 export type Status = 'recording' | 'paused' | 'processing' | 'done';
 export interface Participant { name: string; consentedAt: string; leftAt?: string }
-export interface Segment { speaker: string; offsetMs: number; durationMs: number; text: string }
 /** 'budget': this month's spending cap is used up, so the summary waits. */
 export interface Summary { status: 'queued' | 'writing' | 'ready' | 'failed'; waiting?: 'budget'; content?: SummaryContent }
 export interface Session {
   id: string; meetingKey: string; title: string; starterName: string;
   noticeConfirmedAt: string; startedAt: string; endedAt?: string; status: Status; pausedMs: number; pausedAt?: string;
-  participants: Participant[]; segments?: Segment[]; summary?: Summary; segmentCount?: number; pendingChunks: number; failedChunks: number;
+  /** Nameless once the recording is over. */
+  participants: Participant[]; summary?: Summary; /** A missing or failed summary can still be written. */ canSummarize?: boolean;
+  /** When something was last written down. */
+  heardAt?: string; pendingChunks: number; failedChunks: number;
   lagMs: number; youStarted: boolean; youJoined: boolean;
   /** 'off': written from microphones. Otherwise from the meeting's own sound, without names, and whether Teams is sending it. */
   teamsSound: 'off' | 'waiting' | 'live';
   /** The attendees' addresses, only for people who attended. */
   emails?: string[];
 }
-/** One recording in the list: no full text, but a preview and who spoke when (see ribbon() in server/search.ts). */
-export interface LibraryItem extends Session { speakers: string[]; preview: string; ribbon: number[] }
+/** One recording in the list, with the start of its summary or the part a search found. */
+export interface LibraryItem extends Session { preview: string }
 export interface Health { db: string; redis: string; workers: number; queueDepth: number; oldestMs: number; model: string; language: string; testSignIn?: boolean }
 export interface Me { name: string; admin: boolean; summaries: boolean; teamsSound?: boolean; summaryBudget?: { model: string; spentUsd: number; capUsd: number } }
 
@@ -29,7 +31,7 @@ export class ApiError extends Error {
 }
 
 export function createApi(auth: TokenSource) {
-  async function call<T>(path: string, init: RequestInit = {}, parse: 'json' | 'text' = 'json'): Promise<T> {
+  async function call<T>(path: string, init: RequestInit = {}, parse: 'json' | 'blob' = 'json'): Promise<T> {
     const binary = init.body instanceof ArrayBuffer;
     const response = await fetch(`/api/${path}`, {
       ...init,
@@ -40,7 +42,7 @@ export function createApi(auth: TokenSource) {
       throw new ApiError(response.status, body.error ?? `HTTP ${response.status}`);
     }
     if (response.status === 204) return undefined as T;
-    return (parse === 'json' ? await response.json() : await response.text()) as T;
+    return (parse === 'json' ? await response.json() : await response.blob()) as T;
   }
   const post = <T>(path: string, body: unknown, method = 'POST') => call<T>(path, { method, body: JSON.stringify(body) });
 
@@ -67,7 +69,8 @@ export function createApi(auth: TokenSource) {
     voices: (id: string, report: VoiceReport) => post<{ others: OtherVoice[] }>(`sessions/${id}/voices`, report).then((r) => r.others),
     /** `waited`: how long ago the sentence ended, so it lands at the right time. */
     utterance: (id: string, pcm: Int16Array, waited = 0) => call<unknown>(`sessions/${id}/utterances?waited=${Math.round(waited)}`, { method: 'POST', body: pcm.slice().buffer }),
-    transcript: (id: string) => call<string>(`sessions/${id}/transcript.txt`, {}, 'text'),
+    /** The summary as a PDF, or as a mail draft to the attendees with that PDF attached. */
+    summaryFile: (id: string, kind: 'pdf' | 'eml') => call<Blob>(`sessions/${id}/summary.${kind}`, {}, 'blob'),
     glossary: () => call<{ terms: string[] }>('glossary'),
     setGlossary: (terms: string[]) => post<{ terms: string[] }>('glossary', { terms }, 'PUT'),
 

@@ -109,7 +109,7 @@ test('a recording from microphones has nothing to do with the stream', { skip: !
   assert.equal((await json(`/api/sessions/${s.id}/stream`, host, {})).status, 409);
   assert.deepEqual(await say(s.id, sound(1, LOUD), 'waited=0'), { queued: true });
   const [job] = await jobs(s.id);
-  assert.equal(job.speaker, 'Host');
+  assert.doesNotMatch(JSON.stringify({ ...job, audio: undefined }), /Host/, 'no name travels with the words');
 });
 
 test("the meeting's sound is written without names and without microphones", { skip: !ready, timeout: 60_000 }, async () => {
@@ -140,13 +140,7 @@ test("the meeting's sound is written without names and without microphones", { s
   await sleep(300);
   queue.enqueue = enqueue;
   const said = await jobs(s.id);
-  assert.deepEqual(said.map((j) => [j.speaker, Math.round(j.durationMs / 1000)]), [['', 3], ['', 4]]);
-  for (const j of said) await repo.insertSegment({ ...j, text: j.durationMs > 3000 ? 'ikinci cümle' : 'birinci cümle' });
-  const text = await (await json(`/api/sessions/${s.id}/transcript.txt`, host)).text();
-  assert.match(text, /adları yok/);
-  assert.match(text, /^\[\d\d:\d\d\] birinci cümle$/m);
-  const [listed] = await repo.library({ userKey: 'nobody', meetingKey: 'meeting-key-st-2' });
-  assert.deepEqual(listed.speakers, ['']);
+  assert.deepEqual(said.map((j) => [j.speakerKey, Math.round(j.durationMs / 1000)]), [['meeting', 3], ['meeting', 4]]);
 
   // Sound from before the pause is still on its way for about two seconds.
   assert.equal((await json(`/api/sessions/${s.id}/control`, host, { action: 'pause' })).status, 200);

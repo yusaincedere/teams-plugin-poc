@@ -1,5 +1,5 @@
 // notes-worker: claims utterances from the fair queue, sends them to a Whisper engine,
-// filters the result, and stores the text. Audio is dropped from memory after each job.
+// filters the result, and keeps the words in memory for the summary. Audio is dropped after each job.
 // Run several per GPU (or raise WORKER_CONCURRENCY) to keep faster-whisper's batches full.
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -10,6 +10,7 @@ import { SAMPLE_RATE } from './notesCore.ts';
 import { buildPrompt, cleanTranscript, collapseRepeats, isLikelyHallucination } from './quality.ts';
 import { JobQueue, type ClaimedJob, type JobMeta } from './queue.ts';
 import { DEFAULT_PREFIX, publish, recordJob } from './runtime.ts';
+import { createWords } from './words.ts';
 
 export interface WorkerOptions {
   repo: Repo; redis: Redis; queue: JobQueue; keyPrefix?: string;
@@ -18,6 +19,7 @@ export interface WorkerOptions {
 
 export function startWorker({ repo, redis, queue, keyPrefix = DEFAULT_PREFIX, engineUrl, model, language, concurrency = 1, idleMs = 200 }: WorkerOptions) {
   const id = randomUUID();
+  const words = createWords(redis, { prefix: keyPrefix });
   let running = true;
   let glossary: { terms: string[]; at: number } = { terms: [], at: 0 };
 
@@ -35,7 +37,7 @@ export function startWorker({ repo, redis, queue, keyPrefix = DEFAULT_PREFIX, en
   async function process(job: ClaimedJob) {
     const session = await repo.getSession(job.sessionId).catch(() => undefined);
     if (!session) { await queue.ack(job.id); return; } // deleted while queued
-    const prompt = buildPrompt({ terms: session.terms, glossary: await terms(), recent: await repo.recentText(job.sessionId) });
+    const prompt = buildPrompt({ terms: session.terms, glossary: await terms(), recent: await words.recent(job.sessionId) });
     const bytes = job.audio;
     const pcm = new Int16Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length - (bytes.length % 2)));
     const started = performance.now();
@@ -43,7 +45,8 @@ export function startWorker({ repo, redis, queue, keyPrefix = DEFAULT_PREFIX, en
     const latency = performance.now() - started;
     const text = isLikelyHallucination(result) ? '' : collapseRepeats(cleanTranscript(result.text));
     if (text) {
-      await repo.insertSegment({ sessionId: job.sessionId, speakerKey: job.speakerKey, speaker: job.speaker, offsetMs: job.offsetMs, durationMs: job.durationMs, text, rms: job.rms });
+      await words.add(job.sessionId, { speakerKey: job.speakerKey, offsetMs: job.offsetMs, durationMs: job.durationMs, text, rms: job.rms });
+      await repo.heard(job.sessionId, text.length);
     }
     await queue.ack(job.id);
     await repo.chunkDone(job.sessionId, false);

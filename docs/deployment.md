@@ -13,7 +13,14 @@ Design: [production transcription design](superpowers/specs/2026-12-13-productio
 | Postgres | One primary | Normal Postgres operations |
 | Redis | One instance, persistence **off** | Memory only; Sentinel for failover |
 
-Inside the tab, Silero VAD finds speech, and only finished utterances (≤ 20 s, PCM16) are uploaded. The API checks consent and puts each utterance on a queue that takes turns between meetings. Workers send utterances to the engine with a prompt built from session terms, the company glossary and recent text. Workers also remove duplicates (the same sentence heard on two laptops) and publish live events. Audio exists only in Redis memory, for at most 10 minutes, and is deleted as soon as it is transcribed.
+Inside the tab, Silero VAD finds speech, and only finished utterances (≤ 20 s, PCM16) are uploaded. The API checks consent and puts each utterance on a queue that takes turns between meetings. Workers send utterances to the engine with a prompt built from session terms, the company glossary and recent text. Audio exists only in Redis memory, for at most 10 minutes, and is deleted as soon as it is transcribed.
+
+### What is kept (KVKK)
+
+- **Never stored:** what was said. The words wait in Redis memory (`server/words.ts`), without names, until the summary is written, and at most 24 hours. Postgres has no column for them. If Redis restarts during a meeting, that meeting's words are lost and it gets no summary.
+- **Stored:** the summary (outcomes only), the meeting's title and times, when each hashed user key consented, and the attendees' e-mail addresses for the mail draft. All are deleted with the meeting.
+- **Names:** shown in the panel while recording, so people can see who accepted. Deleted when the recording ends.
+- **In the summary:** Claude is told to leave out names, who said what, and personal data. E-mail addresses, phone numbers, IBANs and national identity numbers are also removed by code. Names can't be caught by code, so read a summary before sharing it.
 
 ## 1. Entra app registration (Teams SSO), done by a tenant admin
 
@@ -50,10 +57,10 @@ docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --scale
 
 Copy `deploy/summary.env.example` to `deploy/summary.env` and add an Anthropic API key. Without a key there are no summaries, and the tab says so.
 
-- **What leaves the server:** when a recording ends, its text, title, date, special terms and speakers' names go to Anthropic's Claude API. Audio never does. Get the company's approval before using this with real meetings. The consent texts in the panel mention it whenever summaries are on.
-- **Cost:** `SUMMARY_MONTHLY_USD` (default 5) is a hard cap per calendar month (UTC) across all API containers. Before each request the highest possible cost is set aside, and a summary that might not fit waits until there is room. Recording and transcripts are not affected. Set a spend limit in the Claude Console as well, and keep auto-reload off.
-- **Corrected conversation:** Claude first corrects misheard words from the whole meeting and the special terms, then writes the summary from that. The Summary tab shows both; the Transcript tab keeps the text as it was heard. Speaker names and times always come from the recording. Above 100,000 characters (roughly two hours of talk) only the summary is written. With Sonnet, an hour of talk sets aside about $2 until the much lower real cost is known.
-- **Mail draft:** it is addressed to the attendees whose Microsoft sign-in contains an address. Only people who attended get to see those addresses, and they are deleted with the meeting. Mail links hold about 1,900 characters, so for longer texts the button also copies everything, ready to paste.
+- **What leaves the server:** when a recording ends, its text, title, date and special terms go to Anthropic's Claude API, outside Turkey. Speakers' names are not sent, but names said in the meeting are part of the text. Audio is never sent. Get the company's approval before using this with real meetings. The texts in the panel say so.
+- **Cost:** `SUMMARY_MONTHLY_USD` (default 5) is a hard cap per calendar month (UTC) across all API containers. Before each request the highest possible cost is set aside, and a summary that might not fit waits until there is room, for at most 24 hours, because the words are then gone. Set a spend limit in the Claude Console as well, and keep auto-reload off.
+- **Older summaries:** migration 007 deletes all stored transcripts and names. Summaries from before it are written again from themselves under the new rules, and are hidden until then. This uses the budget once.
+- **PDF and mail draft:** the PDF is made on the server (`server/pdf.ts`). The draft is an `.eml` file with the PDF attached, addressed to the attendees whose Microsoft sign-in contains an address; only people who attended get to see those addresses. Classic Outlook on Windows opens it ready to send. Other mail programs may open it as a received message; attach the PDF by hand there. The app itself sends nothing.
 - **Model:** `SUMMARY_MODEL`. The prices used for the cap are in `server/claude.ts`; update them if Anthropic changes its prices.
 - **Failures:** rate limits and outages are tried three times. After that the person who started the recording can press "Yeniden dene".
 - **Another provider or an own model:** implement `SummaryWriter` from `server/claude.ts`.
@@ -62,16 +69,16 @@ Copy `deploy/summary.env.example` to `deploy/summary.env` and add an Anthropic A
 
 - Load depends on **concurrent meetings**, not people: in a meeting usually one person speaks at a time, and silence is never sent.
 - Measure the real-time factor at `/metrics` (`notes_realtime_factor`), which is engine time divided by audio time. Concurrent meetings per GPU ≈ `WORKER_CONCURRENCY / realtime_factor`, with headroom. Start with `WORKER_CONCURRENCY=4` per L4/A10-class GPU and raise it while `notes_queue_oldest_seconds` stays low at peak.
-- The panel shows "Transkript gerisinde" when a meeting's oldest waiting utterance is older than 20 s. That is the signal to add GPU capacity.
+- The panel says how far behind it is when a meeting's oldest waiting utterance is older than 20 s. That is the signal to add GPU capacity.
 
 ## 4. Operations
 
 - **Health:** `GET /api/health` returns db, redis, live workers (heartbeats), queue depth and oldest wait. It returns 503 if Postgres or Redis is down.
 - **Metrics:** `GET /metrics` on each API container, with `Authorization: Bearer $METRICS_TOKEN`. It reports jobs done and failed, queue depth, oldest wait, workers, real-time factor and an engine latency histogram.
-- **Retention:** finished sessions older than `RETENTION_DAYS` are deleted hourly, together with their transcript and summary.
+- **Retention:** finished sessions older than `RETENTION_DAYS` are deleted hourly, together with their summary.
 - **Audit:** the `audit_log` table records start, join, leave, control, delete, download, summary requests and glossary changes, with the hashed user key.
 - **Migrations:** they run automatically when the API or a worker starts (`server/migrations/*.sql`, under an advisory lock).
-- **Redis:** keep `--save ""` and `--appendonly no`. Use `maxmemory-policy noeviction`, so a full Redis refuses new uploads rather than dropping queued audio.
+- **Redis:** keep `--save ""` and `--appendonly no`. Use `maxmemory-policy noeviction`, so a full Redis refuses new uploads rather than dropping queued audio. Persistence would also write what people said to disk.
 
 ## 5. Local development (this Mac)
 
