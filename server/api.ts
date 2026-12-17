@@ -13,6 +13,7 @@ import {
 import { JobQueue, type QueueStats } from './queue.ts';
 import { searchTerms } from './search.ts';
 import { claudeWriter } from './claude.ts';
+import { createStreams, type Decode, type Streams } from './streams.ts';
 import { startSummarizer } from './summarizer.ts';
 import { others, parseReport, VOICE_WINDOW_MS, type StoredVoice } from './voices.ts';
 import { channel, countWorkers, DEFAULT_PREFIX, publish, renderMetrics } from './runtime.ts';
@@ -34,6 +35,8 @@ export interface ApiOptions {
   summaries?: { model: string; capUsd: number };
   /** How long a recording goes on without anyone who accepted having the panel open. */
   abandonedMs?: number;
+  /** Set when recordings can be checked against the meeting sound that Teams streams to `url` (see streams.ts). */
+  teamsSound?: { url: string; tls?: { cert: string; key: string }; decode?: Decode };
 }
 
 function send(res: ServerResponse, status: number, body?: unknown, type = 'application/json') {
@@ -58,7 +61,7 @@ const readJson = async (req: IncomingMessage) => {
   }
 };
 
-export function createNotesServer({ repo, redis, sub, queue, auth, keyPrefix = DEFAULT_PREFIX, model, language, retentionDays = 90, metricsToken, testSignIn = false, summaries, abandonedMs = ABANDONED_MS }: ApiOptions) {
+export function createNotesServer({ repo, redis, sub, queue, auth, keyPrefix = DEFAULT_PREFIX, model, language, retentionDays = 90, metricsToken, testSignIn = false, summaries, abandonedMs = ABANDONED_MS, teamsSound }: ApiOptions) {
   // Queue stats and worker count are read at most once a second per instance.
   let stats: { at: number; queue: QueueStats; workers: number } | undefined;
   async function freshStats() {
@@ -71,6 +74,7 @@ export function createNotesServer({ repo, redis, sub, queue, auth, keyPrefix = D
     const { queue: q } = await freshStats();
     return {
       ...session, starterKey: undefined,
+      teamsSound: !session.teamsSound ? 'off' : streams?.sound(session.id) ? 'live' : 'waiting',
       youStarted: session.starterKey === me.userKey,
       youJoined: session.participants.some((p) => p.userKey === me.userKey && !p.leftAt),
       participants: session.participants.map(({ name, consentedAt, leftAt }) => ({ name, consentedAt, leftAt })),
@@ -83,14 +87,23 @@ export function createNotesServer({ repo, redis, sub, queue, auth, keyPrefix = D
     };
   }
 
-  // Live events: one Redis subscription per instance, fanned out to open SSE streams.
-  const streams = new Map<string, Set<ServerResponse>>();
+  // Live events: one Redis subscription per instance, fanned out to open SSE connections.
+  const listeners = new Map<string, Set<ServerResponse>>();
   void sub.psubscribe(`${keyPrefix}meeting:*`);
   sub.on('pmessage', (_pattern, ch, message) => {
     const meetingKey = ch.slice(`${keyPrefix}meeting:`.length);
-    for (const res of streams.get(meetingKey) ?? []) res.write(`data: ${message}\n\n`);
+    for (const res of listeners.get(meetingKey) ?? []) res.write(`data: ${message}\n\n`);
   });
   const changed = (s: Session) => publish(redis, keyPrefix, s.meetingKey, s.id).catch(() => undefined);
+
+  const streams: Streams | undefined = teamsSound && createStreams({
+    redis, keyPrefix, ...teamsSound,
+    wanted: async (id) => {
+      const s = await repo.getSession(id).catch((e: unknown) => { if (e instanceof NotesError) return undefined; throw e; });
+      return { wanted: Boolean(s?.teamsSound) && s?.status !== 'done', endedAt: s?.endedAt ? Date.parse(s.endedAt) : undefined };
+    },
+    onChange: (id) => { void repo.getSession(id).then(changed).catch(() => undefined); },
+  });
 
   const announce = (keys: string[]) => Promise.all(keys.map((k) => redis.publish(channel(keyPrefix, k), JSON.stringify({ type: 'session', sessionId: '' }))));
   const settle = setInterval(() => { void repo.settleDue({ summaries: Boolean(summaries) }).then(announce).catch(() => undefined); }, 1000);
@@ -100,7 +113,7 @@ export function createNotesServer({ repo, redis, sub, queue, auth, keyPrefix = D
     if (Date.now() - upSince >= abandonedMs) void repo.closeAbandoned(abandonedMs).then(announce).catch(() => undefined);
   }, Math.min(10_000, abandonedMs / 4));
   const sweep = setInterval(() => { void repo.sweep(retentionDays).catch(() => undefined); }, 3_600_000);
-  const ping = setInterval(() => { for (const set of streams.values()) for (const res of set) res.write(': ping\n\n'); }, 20_000);
+  const ping = setInterval(() => { for (const set of listeners.values()) for (const res of set) res.write(': ping\n\n'); }, 20_000);
 
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
@@ -121,7 +134,7 @@ export function createNotesServer({ repo, redis, sub, queue, auth, keyPrefix = D
       const me = await auth(req);
       if (parts[1] === 'me') {
         const budget = summaries && (me.admin || testSignIn) ? { summaryBudget: { ...summaries, spentUsd: await repo.summarySpend() } } : {};
-        return send(res, 200, { name: me.name, admin: me.admin, summaries: Boolean(summaries), ...budget });
+        return send(res, 200, { name: me.name, admin: me.admin, summaries: Boolean(summaries), teamsSound: Boolean(streams), ...budget });
       }
 
       if (parts[1] === 'glossary') {
@@ -140,10 +153,10 @@ export function createNotesServer({ repo, redis, sub, queue, auth, keyPrefix = D
         if (!/^[\w-]{8,128}$/.test(meetingKey)) throw new NotesError(400, 'Invalid meeting.');
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
         res.write(': connected\n\n');
-        const set = streams.get(meetingKey) ?? new Set();
+        const set = listeners.get(meetingKey) ?? new Set();
         set.add(res);
-        streams.set(meetingKey, set);
-        req.on('close', () => { set.delete(res); if (!set.size) streams.delete(meetingKey); });
+        listeners.set(meetingKey, set);
+        req.on('close', () => { set.delete(res); if (!set.size) listeners.delete(meetingKey); });
         return;
       }
 
@@ -165,7 +178,7 @@ export function createNotesServer({ repo, redis, sub, queue, auth, keyPrefix = D
       }
       if (!id && req.method === 'POST') {
         const body = await readJson(req);
-        const session = await repo.createSession(newSession({ ...body, userKey: me.userKey, name: me.name }, now(), randomUUID()));
+        const session = await repo.createSession(newSession({ ...body, teamsSound: body.teamsSound === true && Boolean(streams), userKey: me.userKey, name: me.name }, now(), randomUUID()));
         await repo.attend(session.id, me.userKey, now(), me.email);
         await repo.audit({ userKey: me.userKey, action: 'start', sessionId: session.id, meetingKey: session.meetingKey });
         void changed(session);
@@ -198,6 +211,15 @@ export function createNotesServer({ repo, redis, sub, queue, auth, keyPrefix = D
         await repo.audit({ userKey: me.userKey, action: 'join', sessionId: id, meetingKey: session.meetingKey });
         void changed(session);
         return send(res, 200, await view(session, me, true));
+      }
+      // Where Teams should send the meeting's sound. Only the starter's panel asks Teams for it.
+      if (action === 'stream' && req.method === 'POST') {
+        const session = await repo.getSession(id);
+        if (session.starterKey !== me.userKey) throw new NotesError(403, 'Only the person who started documenting can do this.');
+        if (!streams || !session.teamsSound) throw new NotesError(409, "This recording doesn't use the meeting's sound.");
+        if (session.status !== 'recording' && session.status !== 'paused') throw new NotesError(409, 'Session has ended.');
+        await repo.audit({ userKey: me.userKey, action: 'stream', sessionId: id, meetingKey: session.meetingKey });
+        return send(res, 200, await streams.credentials(id));
       }
       if (action === 'attendance' && req.method === 'POST') {
         const session = await repo.getSession(id);
@@ -247,20 +269,36 @@ export function createNotesServer({ repo, redis, sub, queue, auth, keyPrefix = D
         return send(res, 200, { others: others(joined.filter((p) => p.userKey !== me.userKey && rows[p.userKey]).map((p) => ({ name: p.name, voice: JSON.parse(rows[p.userKey]) as StoredVoice })), at) });
       }
       if (action === 'utterances' && req.method === 'POST') {
+        const at = now(); // before the sound itself is in, which can take a while
         const body = await readBody(req, SAMPLE_RATE * 2 * MAX_UTTERANCE_SECONDS + 1024);
         const pcm = new Int16Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.length - (body.length % 2)));
-        const at = now();
         const session = await repo.getSession(id);
         const participant = checkUtterance(session, me.userKey, pcm.length, at);
         const level = rms(pcm);
         const waited = Math.min(MAX_WAIT_MS, Math.max(0, Number(url.searchParams.get('waited')) || 0));
         if (level < SILENCE_RMS) return send(res, 202, { queued: false });
         const durationMs = Math.round((pcm.length / SAMPLE_RATE) * 1000);
-        await repo.addPending(id);
+        // The panel says when it left the check to the server; without the meeting's sound such a sentence can't be trusted.
+        const sound = session.teamsSound ? streams?.sound(id) : undefined;
+        if (!sound && url.searchParams.get('check') === 'server') return send(res, 202, { queued: false, reason: 'no-sound' });
+        await repo.addPending(id); // keeps the recording open while this one is checked
+        let said: Int16Array = pcm;
+        let cutMs = 0;
         try {
+          if (sound) {
+            const verdict = await sound.check(pcm, at.getTime() - waited - durationMs, participant.userKey);
+            console.log(JSON.stringify({ check: verdict.heard ? 'heard' : 'not heard', recording: id.slice(0, 8), seconds: +(durationMs / 1000).toFixed(1), kept: +((verdict.pcm?.length ?? 0) / SAMPLE_RATE).toFixed(1), score: +verdict.score.toFixed(2), delayMs: verdict.lagMs }));
+            if (!verdict.heard) {
+              await repo.chunkDone(id, false);
+              return send(res, 202, { queued: false, reason: 'not-heard' });
+            }
+            said = verdict.pcm!;
+            cutMs = verdict.fromMs!;
+          }
+          const saidMs = Math.round((said.length / SAMPLE_RATE) * 1000);
           await queue.enqueue({
             sessionId: id, meetingKey: session.meetingKey, speakerKey: participant.userKey, speaker: participant.name,
-            offsetMs: utteranceOffsetMs(session, new Date(at.getTime() - waited), durationMs), durationMs, rms: level, audio: Buffer.from(pcm.buffer),
+            offsetMs: utteranceOffsetMs(session, new Date(at.getTime() - waited), durationMs) + cutMs, durationMs: saidMs, rms: level, audio: Buffer.from(said.buffer, said.byteOffset, said.byteLength),
           });
         } catch (error) {
           await repo.chunkDone(id, true);
@@ -276,8 +314,8 @@ export function createNotesServer({ repo, redis, sub, queue, auth, keyPrefix = D
       return send(res, 500, { error: 'Server error.' });
     }
   });
-  server.on('close', () => { clearInterval(settle); clearInterval(abandoned); clearInterval(sweep); clearInterval(ping); });
-  return server;
+  server.on('close', () => { clearInterval(settle); clearInterval(abandoned); clearInterval(sweep); clearInterval(ping); streams?.close(); });
+  return Object.assign(server, { streams });
 }
 
 if (import.meta.main) {
@@ -303,11 +341,15 @@ if (import.meta.main) {
   const writer = apiKey ? claudeWriter({ apiKey, model: env('SUMMARY_MODEL') || 'claude-sonnet-5-5', baseURL: env('SUMMARY_API_URL') || undefined }) : undefined;
   const summarizer = writer && startSummarizer({ repo, writer, capUsd, onChange: (meetingKey, id) => publish(redis, DEFAULT_PREFIX, meetingKey, id) });
   console.log(writer ? `Summaries: ${writer.model}, at most $${capUsd} a month` : 'Summaries: off (no ANTHROPIC_API_KEY)');
+  // Without an address for Teams to stream to, recordings use the microphone alone.
+  const streamUrl = env('STREAM_URL')?.trim();
+  const [cert, key] = [env('STREAM_TLS_CERT'), env('STREAM_TLS_KEY')];
   const server = createNotesServer({
     repo, redis, sub, queue: new JobQueue(redis), auth, model: env('ENGINE_MODEL', 'large-v3')!, language: env('NOTES_LANGUAGE', 'tr')!,
     retentionDays: Number(env('RETENTION_DAYS', '90')), metricsToken: env('METRICS_TOKEN'), testSignIn: env('NOTES_DEV_AUTH') === '1',
-    summaries: writer && { model: writer.model, capUsd },
+    summaries: writer && { model: writer.model, capUsd }, teamsSound: streamUrl ? { url: streamUrl, tls: cert && key ? { cert, key } : undefined } : undefined,
   });
+  if (streamUrl) server.streams!.server.listen(Number(env('STREAM_PORT', '1935')), host, () => console.log('Teams sound: on'));
   server.listen(port, host, () => console.log(`notes-api on http://${host}:${port}${env('NOTES_DEV_AUTH') === '1' ? ' (DEV AUTH)' : ''}`));
   const shutdown = async () => { server.closeAllConnections(); server.close(); await summarizer?.stop(); redis.disconnect(); sub.disconnect(); void repo.close().finally(() => process.exit(0)); };
   process.on('SIGINT', () => { void shutdown(); });

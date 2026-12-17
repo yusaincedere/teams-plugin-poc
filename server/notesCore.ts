@@ -27,6 +27,8 @@ export interface Session {
   participants: Participant[];
   pendingChunks: number;
   failedChunks: number;
+  /** Sentences only count when Teams' own sound of the meeting has them too (meetingSound.ts). */
+  teamsSound: boolean;
 }
 
 export class NotesError extends Error {
@@ -52,7 +54,7 @@ export function newSession(input: Record<string, unknown>, at: Date, id: string)
   return {
     id, meetingKey, title: clean(input.title, 120) || 'Adsız toplantı', category: clean(input.category, 40) || 'Genel', terms: cleanTerms(input.terms),
     starterKey, starterName, noticeConfirmedAt: now, startedAt: now, status: 'recording', pausedMs: 0,
-    participants: [{ userKey: starterKey, name: starterName, consentedAt: now }], pendingChunks: 0, failedChunks: 0,
+    participants: [{ userKey: starterKey, name: starterName, consentedAt: now }], pendingChunks: 0, failedChunks: 0, teamsSound: input.teamsSound === true,
   };
 }
 

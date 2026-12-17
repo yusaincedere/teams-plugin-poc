@@ -77,4 +77,7 @@ test('media asks only for the speaking signal and the meeting title; baseline as
   validateManifest(media, 'media');
   assert.throws(() => validateManifest({ ...media, authorization: { permissions: { resourceSpecific: [{ name: 'ChatMessage.Read.Chat', type: 'Delegated' }] } } }, 'media'));
   assert.equal(buildManifest().authorization, undefined);
+  assert.deepEqual(media.meetingExtensionDefinition, { supportsStreaming: true });
+  assert.throws(() => validateManifest({ ...media, meetingExtensionDefinition: { supportsStreaming: true, supportsAnonymousGuestUsers: true } }, 'media'));
+  assert.equal(buildManifest().meetingExtensionDefinition, undefined);
 });

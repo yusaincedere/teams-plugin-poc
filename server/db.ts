@@ -21,7 +21,7 @@ function toSession(row: Row, participants: Row[]): Session {
     id: String(row.id), meetingKey: String(row.meeting_key), title: String(row.title), category: String(row.category), terms: row.terms as string[],
     starterKey: String(row.starter_key), starterName: String(row.starter_name), noticeConfirmedAt: iso(row.notice_confirmed_at)!,
     startedAt: iso(row.started_at)!, endedAt: iso(row.ended_at), status: row.status as Session['status'], pausedMs: Number(row.paused_ms),
-    pausedAt: iso(row.paused_at), pendingChunks: Number(row.pending_chunks), failedChunks: Number(row.failed_chunks),
+    pausedAt: iso(row.paused_at), pendingChunks: Number(row.pending_chunks), failedChunks: Number(row.failed_chunks), teamsSound: row.teams_sound === true,
     participants: participants.map((p): Participant => ({ userKey: String(p.user_key), name: String(p.name), consentedAt: iso(p.consented_at)!, leftAt: iso(p.left_at) })),
   };
 }
@@ -112,9 +112,9 @@ export function createRepo(pool: pg.Pool) {
       try {
         await tx(pool, async (c) => {
           await c.query(
-            `INSERT INTO sessions (id, meeting_key, title, category, terms, starter_key, starter_name, notice_confirmed_at, started_at, ended_at, status, paused_ms, paused_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-            [s.id, s.meetingKey, s.title, s.category, s.terms, s.starterKey, s.starterName, s.noticeConfirmedAt, s.startedAt, s.endedAt ?? null, s.status, s.pausedMs, s.pausedAt ?? null],
+            `INSERT INTO sessions (id, meeting_key, title, category, terms, starter_key, starter_name, notice_confirmed_at, started_at, ended_at, status, paused_ms, paused_at, teams_sound)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+            [s.id, s.meetingKey, s.title, s.category, s.terms, s.starterKey, s.starterName, s.noticeConfirmedAt, s.startedAt, s.endedAt ?? null, s.status, s.pausedMs, s.pausedAt ?? null, s.teamsSound],
           );
           await saveParticipants(c, s);
         });

@@ -12,6 +12,7 @@ main() {
   cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.."
   [[ -f deploy/server/.env ]] || { echo "Missing deploy/server/.env - run setup.sh first" >&2; exit 1; }
   apply_key
+  copy_certificate
 
   git fetch --quiet origin main
   git merge-base --is-ancestor "$sha" origin/main || { echo "Refusing to deploy $sha: it is not on origin/main" >&2; exit 1; }
@@ -42,6 +43,18 @@ apply_key() {
     mv "$file.new" "$file"
     echo "Stored ANTHROPIC_API_KEY"
   done
+}
+
+# Teams streams meeting sound over an encrypted connection that the api answers itself, so it needs the certificate that
+# the web server already has. NOTES_TLS_FROM in .env is the path without .crt/.key. Only this one certificate is copied.
+copy_certificate() {
+  local from
+  mkdir -p deploy/server/tls
+  from=$(sed -n 's/^NOTES_TLS_FROM=//p' deploy/server/.env | tail -1)
+  [[ -n $from ]] || return 0
+  if [[ ! -r $from.crt || ! -r $from.key ]]; then echo "No certificate at $from.crt" >&2; return 0; fi
+  install -o 1000 -g 1000 -m 400 "$from.crt" deploy/server/tls/cert.pem
+  install -o 1000 -g 1000 -m 400 "$from.key" deploy/server/tls/key.pem
 }
 
 up_and_healthy() {

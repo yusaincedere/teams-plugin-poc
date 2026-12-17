@@ -1,7 +1,8 @@
 // Streams this participant's own microphone: Silero VAD in the tab finds speech, and only
 // finished utterances are sent. If the VAD cannot load, a loudness-based chunker takes over.
 // Inside a live meeting, speech Teams does not report (the person is muted) is replaced by silence first, and each
-// sentence is checked against the meeting's mic map (micMap.ts) before it leaves the tab.
+// sentence is checked against the meeting's mic map (micMap.ts) before it leaves the tab. While Teams streams the meeting's
+// sound to the server, the server checks it against that instead (server/meetingSound.ts).
 import { Chunker, RATE, rmsOf } from './chunker';
 import { judgeWith, MicMap, type Exchange } from './micMap';
 import { FRAME, Segmenter } from './segmenter';
@@ -13,6 +14,8 @@ export type MicPhase = 'off' | 'starting' | 'live' | 'error';
 export type DetectMode = 'vad' | 'fallback';
 /** Enough to count as this person talking: a speech probability, or loudness when the speech detector is missing. */
 const TALKING = { prob: 0.4, rms: 0.01 };
+/** This much speech while muted counts as one thing said; the pause that ends it. */
+const MUTED = { minMs: 400, pauseMs: 700 };
 
 export class MicStreamer {
   private stream?: MediaStream;
@@ -22,7 +25,7 @@ export class MicStreamer {
   private pending = new Float32Array(FRAME);
   private filled = 0;
   private chain: Promise<void> = Promise.resolve();
-  private onUtterance: (pcm: Int16Array, waited: number) => void;
+  private onUtterance: (pcm: Int16Array, endedAt: number, serverChecks: boolean) => void;
   private onLevel: (level: number) => void;
   private speaking?: SpeakingSignal;
   private gate?: SpeakingGate<{ frame: Float32Array; prob: number; at: number }>;
@@ -31,13 +34,18 @@ export class MicStreamer {
   private checks = new Set<Promise<void>>();
   /** When the audio now being cut into sentences was recorded. */
   private heardAt = 0;
+  /** The server has the meeting's sound and checks every sentence itself. */
+  serverChecks = false;
+  /** Speech dropped here because Teams didn't report any. */
+  onMuted?: () => void;
+  private muted = { ms: 0, lastAt: -Infinity };
   map?: MicMap;
   private unsubscribe?: () => void;
   private stopped = false;
   paused = false;
   mode: DetectMode = 'vad';
 
-  constructor(onUtterance: (pcm: Int16Array, waited: number) => void, onLevel: (level: number) => void, speaking?: SpeakingSignal, exchange?: Exchange) {
+  constructor(onUtterance: (pcm: Int16Array, endedAt: number, serverChecks: boolean) => void, onLevel: (level: number) => void, speaking?: SpeakingSignal, exchange?: Exchange) {
     this.onUtterance = onUtterance;
     this.onLevel = onLevel;
     this.speaking = speaking;
@@ -59,7 +67,13 @@ export class MicStreamer {
     else this.chunker = new Chunker((pcm) => this.finished(pcm));
     const speaking = this.speaking;
     if (speaking) {
-      const gate = new SpeakingGate<{ frame: Float32Array; prob: number; at: number }>(({ frame, prob, at }, open) => { this.heardAt = at; this.accept(open ? frame : new Float32Array(frame.length), open ? prob : 0); });
+      const gate = new SpeakingGate<{ frame: Float32Array; prob: number; at: number }>(({ frame, prob, at }, reported) => {
+        this.heardAt = at;
+        // If Teams' report doesn't work at all, the server's check is enough.
+        const open = reported || (this.serverChecks && speaking.state.status === 'error');
+        this.countMuted(!open && (this.chunker ? rmsOf(frame) >= TALKING.rms : prob >= TALKING.prob), at, (frame.length / RATE) * 1000);
+        this.accept(open ? frame : new Float32Array(frame.length), open ? prob : 0);
+      });
       const map = this.exchange && new MicMap();
       this.map = map;
       this.check = map && judgeWith(map, this.exchange!);
@@ -113,7 +127,14 @@ export class MicStreamer {
       void this.check!.share(at);
     }
     if (this.gate) this.gate.push({ frame, prob, at }, at);
-    else this.accept(frame, prob);
+    else { this.heardAt = at; this.accept(frame, prob); }
+  }
+
+  private countMuted(talking: boolean, at: number, ms: number) {
+    if (talking) { this.muted = { ms: this.muted.ms + ms, lastAt: at }; return; }
+    if (!this.muted.ms || at - this.muted.lastAt < MUTED.pauseMs) return;
+    if (this.muted.ms >= MUTED.minMs) this.onMuted?.();
+    this.muted = { ms: 0, lastAt: -Infinity };
   }
 
   private accept(frame: Float32Array, prob: number) {
@@ -123,8 +144,9 @@ export class MicStreamer {
 
   private finished(pcm: Int16Array) {
     const end = this.heardAt;
-    const send = () => { logSignal(`SENT ${(pcm.length / RATE).toFixed(1)}s`); this.onUtterance(pcm, end ? performance.now() - end : 0); };
-    if (!this.check) { send(); return; }
+    const serverChecks = this.serverChecks;
+    const send = () => { logSignal(`SENT ${(pcm.length / RATE).toFixed(1)}s`); this.onUtterance(pcm, end || performance.now(), serverChecks); };
+    if (!this.check || serverChecks) { send(); return; }
     const check = this.check.allows({ start: end - (pcm.length / RATE) * 1000, end }).then((ok) => { if (ok) send(); else logSignal(`HELD BACK ${(pcm.length / RATE).toFixed(1)}s`); });
     this.checks.add(check);
     void check.finally(() => this.checks.delete(check));

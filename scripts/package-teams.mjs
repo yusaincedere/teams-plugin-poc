@@ -46,6 +46,8 @@ export function buildManifest(origin = 'https://localhost:5173', variant = 'base
       { name: 'OnlineMeetingIncomingAudio.Detect.Chat', type: 'Delegated' }, // whether someone is speaking
       { name: 'OnlineMeeting.ReadBasic.Chat', type: 'Delegated' }, // the meeting's title
     ] } };
+    // Lets the panel ask Teams to stream the meeting's sound to our server; the organizer confirms it every time.
+    manifest.meetingExtensionDefinition = { supportsStreaming: true };
     const notes = new URL('/teams/notes', base);
     notes.searchParams.set('variant', 'media');
     // App setup policies can't add custom apps with configurable tabs, so the notes panel is a
@@ -73,7 +75,7 @@ export function validateManifest(manifest, variant = 'baseline') {
   assert.ok(schemaValidate(manifest), ajv.errorsText(schemaValidate.errors));
   assert.ok(variant === 'baseline' || variant === 'media', 'Unknown package variant');
   const allowed = ['$schema', 'manifestVersion', 'version', 'id', 'developer', 'name', 'description', 'icons', 'accentColor', 'staticTabs', 'validDomains'];
-  allowed.push(...(variant === 'media' ? ['devicePermissions', 'authorization'] : ['configurableTabs']));
+  allowed.push(...(variant === 'media' ? ['devicePermissions', 'authorization', 'meetingExtensionDefinition'] : ['configurableTabs']));
   if (manifest.webApplicationInfo) allowed.push('webApplicationInfo');
   assert.deepEqual(Object.keys(manifest).sort(), allowed.sort(), 'Unexpected manifest capability or permission');
   assert.equal(manifest.id, ids[variant]);

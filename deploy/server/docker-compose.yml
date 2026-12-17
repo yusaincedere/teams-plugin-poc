@@ -1,6 +1,7 @@
 # The plugin on a small server without a graphics card, beside other apps. The speech engine and the worker run
-# elsewhere and reach Postgres and Redis through an SSH tunnel (npm run worker:server). Nothing here is open to the
-# internet: an existing web server with HTTPS passes the plugin's address to 127.0.0.1:8090.
+# elsewhere and reach Postgres and Redis through an SSH tunnel (npm run worker:server). An existing web server with HTTPS
+# passes the plugin's address to 127.0.0.1:8090. Only port 1935 is open to the internet: Teams streams meeting sound to it,
+# and nothing listens there unless NOTES_STREAM_URL is set in .env.
 name: notes
 services:
   postgres:
@@ -38,6 +39,11 @@ services:
       NOTES_ADMINS: ${NOTES_ADMINS:-}
       METRICS_TOKEN: ${METRICS_TOKEN:?run setup.sh}
       ENGINE_MODEL: ${ENGINE_MODEL:-bitig-large-v1.0}
+      STREAM_URL: ${NOTES_STREAM_URL:-}
+      STREAM_TLS_CERT: /tls/cert.pem
+      STREAM_TLS_KEY: /tls/key.pem
+    ports: ["${NOTES_STREAM_PORT:-1935}:1935"]
+    volumes: ["./tls:/tls:ro"]
     env_file: [{ path: summary.env, required: false }]
     depends_on:
       postgres: { condition: service_healthy }

@@ -2,6 +2,8 @@
 FROM node:24-slim
 WORKDIR /app
 ENV NODE_ENV=production
+# Decodes the meeting sound that Teams streams (server/streams.ts).
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
 COPY package.json package-lock.json ./
 # npm can freeze after its downloads (seen 2026-12-17), so each try has a time limit and downloads are kept between tries.
 RUN --mount=type=cache,target=/root/.npm for try in 1 2 3; do timeout -k 10 180 npm ci --omit=dev --ignore-scripts && exit 0; echo "npm ci failed or froze (try $try)"; done; exit 1

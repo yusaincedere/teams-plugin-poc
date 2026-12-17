@@ -8,11 +8,16 @@ import { MicStreamer, micErrorText, type DetectMode, type MicPhase } from './mic
 import { Reader } from './Reader';
 import { signalErrorText } from './speaking';
 import { teamsSpeaking } from './teamsSpeaking';
+import { startStream, stopStream, streamErrorText } from './teamsStream';
 import { Row, speakersOf, STATUS_LABEL, Transcript, Who } from './ui';
 
 const LAG_WARN_MS = 20_000;
 /** The server ends a recording two minutes after the last check-in. */
 const CHECK_IN_MS = 15_000;
+/** Teams goes on sending this long after the recording, so everyone's last sentence can be checked. */
+const STREAM_TAIL_MS = 5000;
+/** Teams says yes before the sound arrives; if it still isn't there after this, the button comes back. */
+const ARRIVES_MS = 25_000;
 const noSubscription = () => () => undefined;
 
 export function MeetingPanel({ api, identity, me, onDetectMode }: { api: Api; identity: Identity; me?: Me; onDetectMode: (mode: DetectMode) => void }) {
@@ -29,6 +34,9 @@ export function MeetingPanel({ api, identity, me, onDetectMode }: { api: Api; id
   const [micError, setMicError] = useState('');
   const [level, setLevel] = useState(0);
   const [uploadFailures, setUploadFailures] = useState(0);
+  const [unwritten, setUnwritten] = useState(0);
+  const [streamError, setStreamError] = useState('');
+  const [streamAsked, setStreamAsked] = useState(false);
   const micMap = useSyncExternalStore(onMicMap, currentMicMap);
   const mic = useRef<MicStreamer | undefined>(undefined);
   const uploads = useRef(new Set<Promise<unknown>>());
@@ -95,21 +103,28 @@ export function MeetingPanel({ api, identity, me, onDetectMode }: { api: Api; id
   const sessionId = current?.id;
   useEffect(() => {
     if (!sessionId || !wantMic) return;
-    const streamer = new MicStreamer((pcm, waited) => {
-      const upload = api.utterance(sessionId, pcm, waited).catch(() => setUploadFailures((n) => n + 1));
+    const streamer = new MicStreamer((pcm, endedAt, serverChecks) => {
+      const upload = api.utterance(sessionId, pcm, endedAt, serverChecks).then((sent) => { if (sent.reason === 'not-heard') setUnwritten((n) => n + 1); }, () => setUploadFailures((n) => n + 1));
       uploads.current.add(upload);
       void upload.finally(() => uploads.current.delete(upload));
     }, setLevel, followsMute ? teamsSpeaking : undefined, (report) => api.voices(sessionId, report));
+    streamer.onMuted = () => setUnwritten((n) => n + 1);
     mic.current = streamer;
     setMicPhase('starting');
     setMicError('');
     setUploadFailures(0);
+    setUnwritten(0);
     streamer.start().then(() => { setMicPhase('live'); onDetectMode(streamer.mode); setMicMap(streamer.map); }, (e: unknown) => { setMicPhase('error'); setMicError(micErrorText(e)); });
     return () => { void streamer.stop(); mic.current = undefined; setMicPhase('off'); setLevel(0); setMicMap(undefined); };
     // Restart only when the session or consent changes, not on every poll.
   }, [api, sessionId, wantMic, followsMute, onDetectMode]);
 
   useEffect(() => { if (mic.current) mic.current.setPaused(current?.status === 'paused'); }, [current?.status, micPhase]);
+
+  const teamsSound = current?.teamsSound ?? 'off';
+  useEffect(() => { if (mic.current) mic.current.serverChecks = teamsSound === 'live'; }, [teamsSound, micPhase]);
+  // Should the sound stop arriving later, the starter can ask again.
+  useEffect(() => { if (teamsSound === 'live') { setStreamAsked(false); setStreamError(''); } }, [teamsSound]);
 
   async function run(action: () => Promise<unknown>) {
     setBusy(true);
@@ -125,6 +140,21 @@ export function MeetingPanel({ api, identity, me, onDetectMode }: { api: Api; id
   const control = (action: 'pause' | 'resume' | 'stop') => run(async () => {
     if (action === 'stop') await stopMic();
     setDetail(await api.control(sessionId!, action));
+    // The server hangs up too, so a closed panel doesn't leave the stream running.
+    if (action === 'stop' && teamsSound !== 'off' && followsMute) setTimeout(() => { void stopStream().catch(() => undefined); }, STREAM_TAIL_MS);
+  });
+  async function askForSound(id: string) {
+    setStreamError('');
+    setStreamAsked(true);
+    try {
+      const target = await api.stream(id);
+      if (followsMute) await startStream(target);
+      setTimeout(() => setStreamAsked(false), ARRIVES_MS);
+    } catch (e) { setStreamError(streamErrorText(e)); setStreamAsked(false); }
+  }
+  const start = (withSound: boolean) => run(async () => {
+    const session = await api.start({ meetingKey: meeting, title: title ?? '', noticeConfirmed: true, teamsSound: withSound });
+    if (session.teamsSound !== 'off') void askForSound(session.id);
   });
 
   if (opened) return <div className="n-view n-library n-reading">
@@ -135,7 +165,7 @@ export function MeetingPanel({ api, identity, me, onDetectMode }: { api: Api; id
 
   if (!current) return <div className="n-page">
     {error && <p className="n-alert" role="alert">{error}</p>}
-    <Start title={title} summaries={Boolean(me?.summaries)} busy={busy || !me || title === undefined} onStart={() => void run(() => api.start({ meetingKey: meeting, title: title ?? '', noticeConfirmed: true }))} />
+    <Start title={title} summaries={Boolean(me?.summaries)} canCheck={Boolean(me?.teamsSound)} busy={busy || !me || title === undefined} onStart={(withSound) => void start(withSound)} />
     {sessions.length > 0 && <section className="n-past">
       <h3>Bu toplantının kayıtları</h3>
       {sessions.map((item) => <Row key={item.id} item={item} withDay={dayLabel(item.startedAt)} onOpen={() => setOpened(item.id)} />)}
@@ -145,7 +175,7 @@ export function MeetingPanel({ api, identity, me, onDetectMode }: { api: Api; id
   const names = speakersOf(current);
   const micText = micPhase === 'starting' || (followsMute && teams.status === 'waiting') ? 'Mikrofon açılıyor…'
     : current.status === 'paused' ? 'Duraklatıldı, konuşmanız yazılmıyor'
-    : followsMute && !teams.speaking ? 'Dinliyor, şu an yazılacak konuşma yok'
+    : followsMute && teams.status === 'ok' && !teams.speaking ? 'Dinliyor, şu an yazılacak konuşma yok'
     : 'Dinliyor, konuşmanız yazıya geçiyor';
 
   return <div className="n-view">
@@ -156,14 +186,19 @@ export function MeetingPanel({ api, identity, me, onDetectMode }: { api: Api; id
 
       {recording && current.youJoined && <div className="n-mic">
         {micError ? <p className="n-alert">{micError}</p>
-          : followsMute && teams.status === 'error' ? <p className="n-alert">{signalErrorText(teams.error)}</p>
+          : followsMute && teams.status === 'error' && teamsSound !== 'live' ? <p className="n-alert">{signalErrorText(teams.error)}</p>
           : <><div className="n-level" aria-hidden="true"><span style={{ transform: `scaleX(${Math.min(1, level * 4)})` }} /></div><p className="n-small n-muted">{micText}</p></>}
-        {micMap?.stranger && <p className="n-small n-muted" role="status">Paneli açık olmayan biri konuşuyor. Konuşması yazılmaz ve sessizdeki kişiler daha zor ayırt edilir. Herkes paneli açıp onay verirse kayıt daha doğru olur.</p>}
+        {teamsSound === 'live' && <p className="n-small n-muted" role="status">Teams sesiyle denetleniyor. Yalnızca toplantıda duyulan konuşmanız yazılır.</p>}
+        {teamsSound === 'waiting' && !streamError && <p className="n-small n-muted" role="status">Teams sesi bekleniyor. Gelene kadar yalnızca mikrofon kullanılıyor.</p>}
+        {streamError && <p className="n-alert" role="alert">{streamError}</p>}
+        {teamsSound === 'waiting' && current.youStarted && !streamAsked && <div><button onClick={() => void askForSound(current.id)}>Teams sesini başlat</button></div>}
+        {unwritten > 0 && <p className="n-small n-muted">Mikrofonunuz kapalıyken söylenen {unwritten} konuşma yazılmadı.</p>}
+        {teamsSound !== 'live' && micMap?.stranger && <p className="n-small n-muted" role="status">Paneli açık olmayan biri konuşuyor. Konuşması yazılmaz ve sessizdeki kişiler daha zor ayırt edilir. Herkes paneli açıp onay verirse kayıt daha doğru olur.</p>}
         {uploadFailures > 0 && <p className="n-small n-muted">{uploadFailures} konuşma parçası gönderilemedi.</p>}
       </div>}
 
       {recording && !current.youJoined && <div className="n-note n-more">
-        <p><b>{current.starterName} bu toplantıyı kaydediyor.</b> Onay verirseniz yalnızca sizin mikrofonunuz yazıya çevrilir ve adınız ({me?.name ?? '…'}) metinde görünür. Metni toplantıya katılanlar okuyabilir. Ses saklanmaz.{me?.summaries && ' Kayıt bitince metin, özetlenmesi için Anthropic şirketinin Claude hizmetine gönderilir.'}</p>
+        <p><b>{current.starterName} bu toplantıyı kaydediyor.</b> Onay verirseniz yalnızca sizin mikrofonunuz yazıya çevrilir ve adınız ({me?.name ?? '…'}) metinde görünür. Metni toplantıya katılanlar okuyabilir. Ses saklanmaz.{teamsSound !== 'off' && ' Toplantının sesi de sunucuya gelir; yalnızca konuşmanızın toplantıda duyulduğunu denetlemek için kullanılır, yazıya çevrilmez ve saklanmaz.'}{me?.summaries && ' Kayıt bitince metin, özetlenmesi için Anthropic şirketinin Claude hizmetine gönderilir.'}</p>
         <button className="n-primary" disabled={busy} onClick={() => void run(async () => setDetail(await api.join(current.id)))}>Onaylıyorum, katıl</button>
         <p className="n-small n-muted">Onay vermezseniz konuşmanız yazılmaz.</p>
       </div>}
@@ -200,17 +235,28 @@ function LiveText({ session }: { session: Session }) {
   </div>;
 }
 
+const SOUND_KEY = 'notes-teams-sound';
 /** Pressing the button is the starter's own consent and their word that the others were told. */
-function Start({ title, busy, summaries, onStart }: { title?: string; busy: boolean; summaries: boolean; onStart: () => void }) {
+function Start({ title, busy, summaries, canCheck, onStart }: { title?: string; busy: boolean; summaries: boolean; canCheck: boolean; onStart: (withSound: boolean) => void }) {
+  const [chosen, setChosen] = useState(() => { try { return localStorage.getItem(SOUND_KEY) === '1'; } catch { return false; } });
+  const choose = (on: boolean) => { setChosen(on); try { localStorage.setItem(SOUND_KEY, on ? '1' : '0'); } catch { /* not remembered */ } };
+  const withSound = canCheck && chosen;
   return <section className="n-start">
     {title && <h2>{title}</h2>}
     <p>Onay verenlerin konuşması yazıya çevrilir{summaries && ' ve toplantı bitince özetlenir'}. Başlatmadan önce katılımcılara haber verin. Başlattığınızda kendi sesiniz için onay vermiş olursunuz.</p>
-    <button className="n-primary" disabled={busy} onClick={onStart}>Kaydı başlat</button>
+    {canCheck && <fieldset className="n-choice">
+      <legend>Ses kaynağı</legend>
+      <label><input type="radio" name="sound" checked={!withSound} onChange={() => choose(false)} /><span><b>Yalnızca mikrofon</b><br /><span className="n-small n-muted">Herkes başlatabilir.</span></span></label>
+      <label><input type="radio" name="sound" checked={withSound} onChange={() => choose(true)} /><span><b>Mikrofon + Teams sesi</b><br /><span className="n-small n-muted">Teams'te duyulmayan konuşma yazılmaz. Toplantıyı düzenleyen başlatır ve Teams'in sorusuna izin verir.</span></span></label>
+    </fieldset>}
+    <button className="n-primary" disabled={busy} onClick={() => onStart(withSound)}>Kaydı başlat</button>
     <details><summary>Kayıt nasıl çalışır?</summary><div className="n-more n-small">
       <p>Yalnızca onay verenlerin kendi mikrofonu yazıya çevrilir. Her katılımcı onayını kendi panelinden verir.</p>
       <p>Ses şirket içindeki sunucuda yazıya çevrilir ve saklanmaz. Metni, kayıt sırasında bu paneli açan herkes okuyabilir; onay vermemiş olsa bile. Kaydı başlatan silebilir.</p>
       {summaries && <p>Kayıt bitince metin ve konuşanların adları, özetlenmesi için şirket dışındaki Claude hizmetine (Anthropic) gönderilir. Ses gönderilmez.</p>}
-      <p>Teams'te mikrofonunuz kapalıyken konuşmanız yazılmaz. Ancak o sırada başka biri konuşuyorsa sizin sesiniz de yazıya geçebilir.</p>
+      {withSound
+        ? <p>Teams, toplantının sesini (herkesin sesini) kayıt boyunca sunucuya gönderir ve bunu toplantıdaki herkese bildirir. Sunucu bu sesi yalnızca konuşmanızın toplantıda duyulup duyulmadığını anlamak için kullanır; yazıya çevirmez ve saklamaz. Paneli olmayanların konuşması yazılmaz.</p>
+        : <p>Teams'te mikrofonunuz kapalıyken konuşmanız yazılmaz. Ancak o sırada başka biri konuşuyorsa sizin sesiniz de yazıya geçebilir.</p>}
       <p>Toplantı boyunca bu paneli açık tutun. Panel kapanırsa mikrofonunuz dinlenmez. Onay veren kimsenin paneli açık kalmazsa kayıt iki dakika sonra kendiliğinden biter.</p>
     </div></details>
   </section>;

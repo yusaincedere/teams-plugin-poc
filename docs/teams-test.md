@@ -69,6 +69,21 @@ Inside a live meeting the panel sends only speech that Teams itself reports (`re
 - If Teams gives no report, nothing is transcribed. In a meeting's chat tab the microphone stays off. The Teams sidebar cannot follow the mute button, and the panel says so.
 - Needs the media package 1.3.0 or later (`OnlineMeetingIncomingAudio.Detect.Chat`).
 
+## Checking against Teams' own sound
+
+With **Mikrofon + Teams sesi** (package 1.6.0 or later) the panel asks Teams to stream the meeting to our server, the same way Teams streams to YouTube. A sentence from somebody's microphone is written only if the meeting's sound has it too.
+
+- The microphone still says **who** spoke. The stream is everyone mixed together, without names, and is used only for the check.
+- The server turns the stream into loudness per pitch band (`server/soundMatch.ts`), keeps that for 90 seconds in memory (`server/meetingSound.ts`), and never saves or transcribes it. People without a panel are in the stream but are never written down.
+- Measured on 2026-12-17 in Teams desktop: the stream is silent while muted, and about 2.4 s late.
+- In 24 simulated meetings with computer voices: 0 of 126 muted sentences were written and 137 of 138 heard ones; of one-or-two-word remarks, 1 of 47 muted and 44 of 49 heard. Real voices, several people and echo still have to be tried.
+- Needs: the **organizer** starts it and answers **Allow** each time; a meeting policy with live streaming on (`LiveStreamingMode`; here "Yayın testi", for the organizer only); Teams on desktop or web, not mobile; port 1935 reachable from the internet. Everyone in the meeting sees that it's being streamed.
+- Until the sound arrives, or if it stops, the mic map above is used, and the panel says so.
+
+Each check is in the API's log without any text, e.g. `{"check":"not heard","seconds":3,"score":0.02,"delayMs":2410}`.
+
+On the server, `deploy/server/.env` needs `NOTES_STREAM_URL=rtmps://<host>:1935/live` and, for the encryption, `NOTES_TLS_FROM` (see `remote-deploy.sh`). The certificate is copied at each deployment, so deploy at least every 60 days. Without `NOTES_STREAM_URL` the choice isn't shown.
+
 ## The meeting title
 
 The title comes from Teams (`meeting.getMeetingDetails`) and needs the media package 1.4.0 or later (`OnlineMeeting.ReadBasic.Chat`). TeamsJS marks this call as internal, so Microsoft may change it without notice. Without a title the recording still starts, as "Adsız toplantı", and the starter can rename it once it has ended.
