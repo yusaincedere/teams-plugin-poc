@@ -113,6 +113,19 @@ test('a muted person is not written when the speaker has no panel', () => {
   assert.deepEqual(Ece, []);
 });
 
+test('a mic seen muted is not trusted again just because someone without a panel starts talking', () => { // Teams, 2026-12-17 10:17
+  const { Ece } = meeting({
+    Ali: { talks: [s(10, 17)], panel: false },
+    Ece: { talks: [s(4, 7), s(11, 13), s(14.5, 16)], muted: [s(0, 60)] },
+  }, 22);
+  assert.deepEqual(Ece, []);
+});
+
+test('unmuting is noticed with the next sentence', () => {
+  const { Ece } = meeting({ Ece: { talks: [s(2, 5), s(10, 13)], muted: [s(0, 8)] } }, 16);
+  assert.ok(covers(Ece, 11) && !covers(Ece, 4), JSON.stringify(Ece));
+});
+
 test('a person with the mic on is still written when someone without a panel also talks', () => {
   const { Ece } = meeting({ Ali: { talks: [s(2, 10), s(30, 36)], panel: false }, Ece: { talks: [s(15, 20), s(22, 26)] } }, 40);
   assert.ok(covers(Ece, 18) && covers(Ece, 25), JSON.stringify(Ece));

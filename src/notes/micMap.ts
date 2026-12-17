@@ -104,7 +104,8 @@ export class MicMap {
     const { mic, seenAt, sure } = (this.history.findLast((h) => h.from <= end) ?? this.history[0]).state;
     if (this.offline || this.strangerUntil > start) return mic === 'on' && sure && end - seenAt <= STRANGER_FRESH_MS;
     const rivals = this.people.filter((p) => p.mic !== 'off' && near(p.spans, start - TAIL_MS, end));
-    if (!rivals.length) return true; // the report can only have been about this person
+    // Nobody else on the map talked, so the report was about this person, or about someone without a panel if this mic was seen off.
+    if (!rivals.length) return mic !== 'off' || this.trusting;
     if (mic !== 'on') return false;
     const together = rivals.filter((p) => overlap(p.spans, start, end) > (end - start) / 2);
     return end - seenAt <= FRESH_MS || together.every((p) => p.onAt <= seenAt);
@@ -112,6 +113,9 @@ export class MicMap {
 
   /** Someone who isn't on the map has been talking in the last minutes. */
   get stranger() { return this.strangerUntil > this.now; }
+
+  /** Others have their panels open too and nobody has been heard without one, so the map is probably complete. */
+  private get trusting() { return this.people.length > 0 && !this.stranger; }
 
   /** The map as this panel sees it, for the developer tools. */
   view() {
@@ -162,7 +166,8 @@ export class MicMap {
       if (state.mic !== 'on' || !state.sure || t - state.seenAt >= ALONE_MS) this.set(t, { mic: 'on', seenAt: t, sure: true });
       return;
     }
-    const alone = !rivals.length && !this.offline && this.strangerUntil <= t && t - own.from >= ALONE_MS && t - report.from >= ALONE_MS;
+    // Once seen off, the only panel in the call trusts just its own person's speech switching the report on.
+    const alone = (state.mic !== 'off' || this.trusting) && !rivals.length && !this.offline && this.strangerUntil <= t && t - own.from >= ALONE_MS && t - report.from >= ALONE_MS;
     if (alone && (state.mic !== 'on' || t - state.seenAt >= ALONE_MS)) this.set(t, { mic: 'on', seenAt: t, sure: state.mic === 'on' && state.sure });
   }
 }
