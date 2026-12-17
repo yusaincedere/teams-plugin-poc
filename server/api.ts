@@ -97,13 +97,20 @@ export function createNotesServer({ repo, redis, sub, queue, auth, keyPrefix = D
   });
   const changed = (s: Session) => publish(redis, keyPrefix, s.meetingKey, s.id).catch(() => undefined);
 
+  /** Per recording: sentences from Teams' sound that are still being queued. */
+  const writing = new Map<string, Promise<void>>();
   const streams: Streams | undefined = teamsSound && createStreams({
     redis, keyPrefix, ...teamsSound,
     wanted: async (id) => {
       const s = await repo.getSession(id).catch((e: unknown) => { if (e instanceof NotesError) return undefined; throw e; });
       return { wanted: Boolean(s?.teamsSound) && s?.status !== 'done', paused: s?.status === 'paused', endedAt: s?.endedAt ? Date.parse(s.endedAt) : undefined };
     },
-    onSentence: (id, pcm, endedAt) => { void writeDown(id, pcm, endedAt).catch((error: Error) => console.error('A sentence was lost:', error.message)); },
+    onSentence: (id, pcm, endedAt) => {
+      // One after another, so a sentence can't overtake the one said before it.
+      const done = (writing.get(id) ?? Promise.resolve()).then(() => writeDown(id, pcm, endedAt)).catch((error: Error) => console.error('A sentence was lost:', error.message))
+        .finally(() => { if (writing.get(id) === done) writing.delete(id); });
+      writing.set(id, done);
+    },
     onChange: (id) => { void repo.getSession(id).then(changed).catch(() => undefined); },
   });
 

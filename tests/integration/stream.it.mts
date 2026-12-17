@@ -126,6 +126,10 @@ test("the meeting's sound is written without names and without microphones", { s
   const stranger = await teams('x'.repeat(32));
   assert.equal(stranger.closed, true, 'a wrong key is refused');
 
+  // Saving the first sentence takes longer than saving the second; they must still be queued in order.
+  const enqueue = queue.enqueue.bind(queue);
+  queue.enqueue = async (job) => { if (job.durationMs < 3500) await sleep(150); return enqueue(job); };
+
   const stream = await teams(target.key);
   stream.send(sound(2, LOUD));
   stream.send(sound(5, 0));
@@ -134,6 +138,7 @@ test("the meeting's sound is written without names and without microphones", { s
   for (let i = 0; i < 100 && await soundOf(s.id) !== 'live'; i++) await sleep(20);
   assert.equal(await soundOf(s.id), 'live');
   await sleep(300);
+  queue.enqueue = enqueue;
   const said = await jobs(s.id);
   assert.deepEqual(said.map((j) => [j.speaker, Math.round(j.durationMs / 1000)]), [['', 3], ['', 4]]);
   for (const j of said) await repo.insertSegment({ ...j, text: j.durationMs > 3000 ? 'ikinci cümle' : 'birinci cümle' });
