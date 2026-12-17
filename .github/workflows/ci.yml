@@ -43,4 +43,5 @@ jobs:
           for _ in $(seq 1 30); do curl -fsS http://127.0.0.1:8090/api/health && break; sleep 1; done
           curl -fsS http://127.0.0.1:8090/api/health
           curl -fsS http://127.0.0.1:8090/teams/notes | grep -q '<div id="root">'
+          deploy/server/check-types.sh http://127.0.0.1:8090
           test "$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Dev-User: someone-0001' http://127.0.0.1:8090/api/me)" = 401
