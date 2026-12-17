@@ -75,6 +75,7 @@ export function createNotesServer({ repo, redis, sub, queue, auth, keyPrefix = D
       ...(withSegments ? {
         segments: (await repo.segments(session.id)).map(({ speaker, offsetMs, durationMs, text }) => ({ speaker, offsetMs, durationMs, text })),
         summary: await repo.summary(session.id),
+        emails: await repo.attendeeEmails(session.id, me.userKey),
       } : {}),
     };
   }
@@ -162,6 +163,7 @@ export function createNotesServer({ repo, redis, sub, queue, auth, keyPrefix = D
       if (!id && req.method === 'POST') {
         const body = await readJson(req);
         const session = await repo.createSession(newSession({ ...body, userKey: me.userKey, name: me.name }, now(), randomUUID()));
+        await repo.attend(session.id, me.userKey, now(), me.email);
         await repo.audit({ userKey: me.userKey, action: 'start', sessionId: session.id, meetingKey: session.meetingKey });
         void changed(session);
         return send(res, 201, await view(session, me, true));
@@ -189,6 +191,7 @@ export function createNotesServer({ repo, redis, sub, queue, auth, keyPrefix = D
       if (action === 'participants' && req.method === 'POST') {
         const body = await readJson(req);
         const { session } = await repo.withSession(id, (s) => joinSession(s, { consent: body.consent, userKey: me.userKey, name: me.name }, now()));
+        await repo.attend(id, me.userKey, now(), me.email);
         await repo.audit({ userKey: me.userKey, action: 'join', sessionId: id, meetingKey: session.meetingKey });
         void changed(session);
         return send(res, 200, await view(session, me, true));
@@ -196,7 +199,7 @@ export function createNotesServer({ repo, redis, sub, queue, auth, keyPrefix = D
       if (action === 'attendance' && req.method === 'POST') {
         const session = await repo.getSession(id);
         if (session.status !== 'recording' && session.status !== 'paused') throw new NotesError(409, 'Session has ended.');
-        await repo.attend(id, me.userKey);
+        await repo.attend(id, me.userKey, now(), me.email);
         return send(res, 204);
       }
       if (action === 'leave' && req.method === 'POST') {

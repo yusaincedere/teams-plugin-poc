@@ -195,10 +195,18 @@ export function createRepo(pool: pg.Pool) {
     },
 
     /** This person has the panel open right now. */
-    async attend(id: string, userKey: string, at = new Date()) {
+    async attend(id: string, userKey: string, at = new Date(), email?: string) {
       await pool.query(
-        `INSERT INTO attendees (session_id, user_key, seen_at) VALUES ($1, $2, $3)
-         ON CONFLICT (session_id, user_key) DO UPDATE SET seen_at = GREATEST(attendees.seen_at, EXCLUDED.seen_at)`, [id, userKey, at]);
+        `INSERT INTO attendees (session_id, user_key, seen_at, email) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (session_id, user_key) DO UPDATE SET seen_at = GREATEST(attendees.seen_at, EXCLUDED.seen_at), email = COALESCE(EXCLUDED.email, attendees.email)`, [id, userKey, at, email ?? null]);
+    },
+
+    /** The attendees' addresses, for someone who attended too. */
+    async attendeeEmails(id: string, userKey: string) {
+      const { rows } = await pool.query(
+        `SELECT DISTINCT email FROM attendees WHERE session_id = $1 AND email IS NOT NULL
+           AND EXISTS (SELECT 1 FROM attendees WHERE session_id = $1 AND user_key = $2) ORDER BY email`, [id, userKey]);
+      return rows.length ? rows.map((r) => r.email as string) : undefined;
     },
 
     async rename(id: string, title: string) {

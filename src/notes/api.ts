@@ -12,6 +12,8 @@ export interface Session {
   noticeConfirmedAt: string; startedAt: string; endedAt?: string; status: Status; pausedMs: number; pausedAt?: string;
   participants: Participant[]; segments?: Segment[]; summary?: Summary; segmentCount?: number; pendingChunks: number; failedChunks: number;
   lagMs: number; youStarted: boolean; youJoined: boolean;
+  /** The attendees' addresses, only for people who attended. */
+  emails?: string[];
 }
 /** One recording in the list: no full text, but a preview and who spoke when (see ribbon() in server/search.ts). */
 export interface LibraryItem extends Session { speakers: string[]; preview: string; ribbon: number[] }

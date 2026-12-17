@@ -1,11 +1,12 @@
 import { useState } from 'react';
+import { copyText } from './copy';
 import { jsonLines, jsonText } from './json';
 
 /** Data exactly as it was received: indented, coloured by kind, and copyable. */
 export function JsonView({ title, value }: { title: string; value: unknown }) {
   const [copied, setCopied] = useState<boolean>();
   const copy = async () => {
-    try { await navigator.clipboard.writeText(jsonText(value)); setCopied(true); } catch { setCopied(copyOldWay(jsonText(value))); }
+    setCopied(await copyText(jsonText(value)));
     setTimeout(() => setCopied(undefined), 2000);
   };
   return <details className="n-json" open>
@@ -17,15 +18,4 @@ export function JsonView({ title, value }: { title: string; value: unknown }) {
       </span>)}</code>
     </div>
   </details>;
-}
-
-/** Teams may not let a tab use the clipboard directly. */
-function copyOldWay(text: string) {
-  const box = document.createElement('textarea');
-  box.value = text;
-  document.body.append(box);
-  box.select();
-  const done = document.execCommand('copy');
-  box.remove();
-  return done;
 }

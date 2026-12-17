@@ -26,6 +26,15 @@ test('a valid Teams SSO token identifies the user by a hashed tenant and object 
   assert.equal(again.userKey, who.userKey, 'same user, same key');
 });
 
+test('the sign-in address is kept for mail drafts, and anything that is not an address is ignored', async () => {
+  const mail = async (claims: Record<string, unknown>) => (await auth(req({ authorization: `Bearer ${await token(claims)}` }))).email;
+  assert.equal(await mail({ preferred_username: 'Ece@Example.test' }), 'ece@example.test');
+  assert.equal(await mail({ upn: 'ece@example.test' }), 'ece@example.test', 'older tokens');
+  assert.equal(await mail({ unique_name: 'ece@example.test' }), 'ece@example.test', 'older tokens without upn');
+  assert.equal(await mail({ email: 'ece.yilmaz@example.test', preferred_username: 'u1@example.test' }), 'ece.yilmaz@example.test');
+  for (const bad of [undefined, 'ece', 'ece_mail.com#EXT#@example.test', 'a@b.test?bcc=x@y.test', 'a@b.test,c@d.test']) assert.equal(await mail({ preferred_username: bad }), undefined, String(bad));
+});
+
 test('v1 issuer and the api:// audience are accepted; admins are recognised by object id', async () => {
   const who = await auth(req({ authorization: `Bearer ${await token({ oid: 'admin-oid' }, { iss: `https://sts.windows.net/${tenantId}/`, aud: `api://notes.example.test/${clientId}` })}` }));
   assert.equal(who.admin, true);

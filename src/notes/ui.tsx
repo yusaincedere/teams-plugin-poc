@@ -1,7 +1,8 @@
 // Pieces shared by the sidebar, the meeting panel and the meeting tab.
 import { useState, type FormEvent } from 'react';
 import { marks } from '../../server/search.ts';
-import type { LibraryItem, Segment, Session } from './api';
+import { turnsOf, type SpokenTurn } from '../../server/summaryCore.ts';
+import type { LibraryItem, Session } from './api';
 import { clock, duration, elapsed, timeOf } from './format';
 
 export const STATUS_LABEL: Record<Session['status'], string> = { recording: 'Kaydediliyor', paused: 'Duraklatıldı', processing: 'Yazıya çevriliyor', done: 'Tamamlandı' };
@@ -39,19 +40,22 @@ export function Who({ name, index, left }: { name: string; index: number; left?:
   return <span className={`n-who ${colour(index)} ${left ? 'n-left' : ''}`}>{name}</span>;
 }
 
-/** Consecutive lines by one person read as one turn. */
-export function Transcript({ session, terms = [] }: { session: Session; terms?: string[] }) {
+function Turns({ session, turns, terms }: { session: Session; turns: SpokenTurn[]; terms: string[] }) {
   const names = speakersOf(session);
-  const turns: Segment[][] = [];
-  for (const s of session.segments ?? []) {
-    const last = turns.at(-1)?.at(-1);
-    if (last && last.speaker === s.speaker && s.offsetMs - last.offsetMs - last.durationMs < 20_000) turns.at(-1)!.push(s);
-    else turns.push([s]);
-  }
-  return <ol className="n-transcript">{turns.map((lines) => <li className="n-turn" key={`${lines[0].offsetMs}-${lines[0].speaker}`}>
-    <div><Who name={lines[0].speaker} index={names.indexOf(lines[0].speaker)} /><time className="n-muted n-small n-num">{clock(lines[0].offsetMs)}</time></div>
-    <p><Marked text={lines.map((l) => l.text).join(' ')} terms={terms} /></p>
+  return <ol className="n-transcript">{turns.map(({ speaker, offsetMs, text }) => <li className="n-turn" key={`${offsetMs}-${speaker}`}>
+    <div><Who name={speaker} index={names.indexOf(speaker)} /><time className="n-muted n-small n-num">{clock(offsetMs)}</time></div>
+    <p><Marked text={text} terms={terms} /></p>
   </li>)}</ol>;
+}
+
+/** What was heard, as it was heard. */
+export function Transcript({ session, terms = [] }: { session: Session; terms?: string[] }) {
+  return <Turns session={session} terms={terms} turns={turnsOf(session.segments ?? []).map((lines) => ({ ...lines[0], text: lines.map((l) => l.text).join(' ') }))} />;
+}
+
+/** The same conversation after the model corrected it. */
+export function Conversation({ session, turns, terms }: { session: Session; turns: SpokenTurn[]; terms: string[] }) {
+  return <section><h3>Konuşma</h3><p className="n-muted n-small">Yanlış duyulan sözcükler toplantının bütününe göre düzeltildi. Duyulduğu gibi hali Transkript sekmesinde.</p><Turns session={session} turns={turns} terms={terms} /></section>;
 }
 
 export function Row({ item, terms = [], current, withDay, onOpen }: { item: LibraryItem; terms?: string[]; current?: boolean; withDay?: string; onOpen: () => void }) {

@@ -1,8 +1,9 @@
 // One recording: the summary first, the transcript as its source.
 import { useCallback, useEffect, useState } from 'react';
 import { fold, ribbon } from '../../server/search.ts';
-import { MIN_SUMMARY_CHARS, mailto, summaryText } from '../../server/summaryCore.ts';
+import { MIN_SUMMARY_CHARS, summaryMail, summaryText } from '../../server/summaryCore.ts';
 import type { Api, Me, Session } from './api';
+import { copyText } from './copy';
 import { dayLabel, duration, elapsed, timeOf } from './format';
 import { Summary } from './Summary';
 import { Icon, Ribbon, speakersOf, STATUS_LABEL, Title, Transcript, Who } from './ui';
@@ -17,6 +18,7 @@ export function Reader({ api, me, id, terms = [], version = 0, onBack, onChanged
   const [error, setError] = useState('');
   const [picked, setTab] = useState<'summary' | 'transcript'>();
   const [removing, setRemoving] = useState(false);
+  const [copied, setCopied] = useState<boolean>();
 
   const load = useCallback(() => api.get(id).then((s) => { setSession(s); setError(''); }, () => setError('Kayıt açılamadı. Bağlantınızı kontrol edip yeniden deneyin.')), [api, id]);
   useEffect(() => { void load(); }, [load, version]);
@@ -47,6 +49,7 @@ export function Reader({ api, me, id, terms = [], version = 0, onBack, onChanged
   const lines = session.segments ?? [];
   const content = session.summary?.content;
   const summary = content && summaryText(session.title, content);
+  const draft = content && summaryMail(session.emails ?? [], session.title, content);
   // The summary comes first, unless a search only matches what was said.
   const found = (text: string) => terms.some((t) => fold(text).includes(t));
   const tab = picked ?? (terms.length && !(summary && found(summary)) && lines.some((l) => found(l.text)) ? 'transcript' : 'summary');
@@ -71,16 +74,16 @@ export function Reader({ api, me, id, terms = [], version = 0, onBack, onChanged
       {tab === 'summary' ? <>
         <Summary session={session} available={me?.summaries} enough={lines.reduce((n, l) => n + l.text.length, 0) >= MIN_SUMMARY_CHARS} terms={terms}
           onRequest={() => api.summarize(id).then(setSession, () => { setError('Özet istenemedi. Yeniden deneyin.'); void load(); })} />
-        {summary ? <div className="n-actions">
+        {summary && draft ? <div className="n-actions">
           <button onClick={() => save(`${session.title} özeti`, summary)}>Özeti indir</button>
-          <a className="n-button" href={mailto(`Toplantı özeti: ${session.title}`, summary)}>E-posta taslağı</a>
+          <a className="n-button" href={draft.href} onClick={() => { if (!draft.whole) void copyText(summary).then(setCopied); }}>E-posta taslağı</a>
+          {copied !== undefined && <p className="n-muted n-small" role="status">{copied ? 'Metnin tamamı taslağa sığmadı. Tamamı kopyalandı, e-postaya yapıştırabilirsiniz.' : 'Metnin tamamı taslağa sığmadı. Tamamı için Özeti indir düğmesini kullanın.'}</p>}
         </div> : lines.length > 0 && <div><button onClick={() => setTab('transcript')}>Transkripti aç</button></div>}
       </> : <>
         {segments.length ? <Transcript session={session} terms={terms} /> : <p className="n-muted">Bu kayıtta yazıya geçen konuşma yok.</p>}
         {session.failedChunks > 0 && <p className="n-muted n-small">{session.failedChunks} konuşma parçası yazıya çevrilemedi.</p>}
         {done && <div className="n-actions">
           {segments.length > 0 && <button onClick={() => void download(session)}>Transkripti indir</button>}
-          {segments.length > 0 && <a className="n-button" href={mailto(`Toplantı transkripti: ${session.title}`, lines.map((l) => `${l.speaker}: ${l.text}`).join('\n'))}>E-posta taslağı</a>}
         </div>}
       </>}
       {done && session.youStarted && (removing

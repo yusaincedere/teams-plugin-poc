@@ -5,7 +5,7 @@ import type { IncomingHttpHeaders } from 'node:http';
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from 'jose';
 import { clean, NotesError } from './notesCore.ts';
 
-export interface Identity { userKey: string; name: string; admin: boolean }
+export interface Identity { userKey: string; name: string; admin: boolean; /** Where mail drafts can go, when the sign-in says. */ email?: string }
 export interface AuthOptions {
   tenantId?: string;
   /** Accepted token audiences: the app's client id and its api:// resource URI. */
@@ -16,6 +16,8 @@ export interface AuthOptions {
   jwks?: JWTVerifyGetKey;
 }
 
+/** A plain address only: it ends up in mailto links. */
+const address = (...claims: unknown[]) => claims.map((c) => clean(c, 200).toLowerCase()).find((c) => /^[\w.+-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(c));
 const hashKey = (value: string) => createHash('sha256').update(value).digest('hex').slice(0, 32);
 
 export function createAuth({ tenantId, audiences, admins = [], devAuth = false, production = false, jwks }: AuthOptions) {
@@ -32,7 +34,7 @@ export function createAuth({ tenantId, audiences, admins = [], devAuth = false, 
         const { payload } = await jwtVerify(header.slice(7), keys, { issuer: issuers, audience: audiences, clockTolerance: 60 });
         if (payload.tid !== tenantId || typeof payload.oid !== 'string') throw new Error('wrong tenant');
         const name = clean(payload.name, 80) || clean(payload.preferred_username, 80).split('@')[0] || 'Kullanıcı';
-        return { userKey: hashKey(`${tenantId}:${payload.oid}`), name, admin: adminSet.has(payload.oid) };
+        return { userKey: hashKey(`${tenantId}:${payload.oid}`), name, admin: adminSet.has(payload.oid), email: address(payload.email, payload.preferred_username, payload.upn, payload.unique_name) };
       } catch {
         throw new NotesError(401, 'Sign-in token is not valid.');
       }
@@ -42,7 +44,7 @@ export function createAuth({ tenantId, audiences, admins = [], devAuth = false, 
       const rawName = req.headers['x-dev-name'];
       let name = '';
       try { name = clean(decodeURIComponent(typeof rawName === 'string' ? rawName : ''), 80); } catch { /* bad encoding */ }
-      return { userKey: hashKey(`dev:${devUser}`), name: name || 'Tarayıcı', admin: adminSet.has(devUser) };
+      return { userKey: hashKey(`dev:${devUser}`), name: name || 'Tarayıcı', admin: adminSet.has(devUser), email: address(req.headers['x-dev-email']) };
     }
     throw new NotesError(401, 'Sign-in required.');
   };

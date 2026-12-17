@@ -1,9 +1,9 @@
 // Asks Claude for one meeting summary and says what it cost. The only place that talks to Anthropic;
 // another model (for example one on our own servers) can replace it by implementing SummaryWriter.
 import Anthropic from '@anthropic-ai/sdk';
-import { parseSummary, SUMMARY_SCHEMA, type SummaryContent } from './summaryCore.ts';
+import { CONVERSATION_SCHEMA, parseSummary, SUMMARY_SCHEMA, turnsOf, type SummaryContent } from './summaryCore.ts';
 
-export interface SummaryInput { title: string; startedAt: string; terms: string[]; segments: Array<{ speaker: string; offsetMs: number; text: string }> }
+export interface SummaryInput { title: string; startedAt: string; terms: string[]; segments: Array<{ speaker: string; offsetMs: number; durationMs: number; text: string }> }
 export interface SummaryWriter {
   model: string;
   /** The most one summary can cost; set aside before the request is sent. */
@@ -27,7 +27,8 @@ const PRICES: Record<string, { input: number; output: number; long?: { input: nu
 };
 /** For a stand-in model we have no price for: the highest price of any model it could be. */
 const UNKNOWN = { input: 5, output: 25 };
-const MAX_OUTPUT = 16_000;
+/** Meetings with more text than this (roughly two hours of talk) get a summary only: correcting every turn would cost too much. */
+export const CONVERSATION_MAX_CHARS = 100_000;
 
 interface Tokens { input_tokens: number; output_tokens: number; cache_creation_input_tokens?: number | null; cache_read_input_tokens?: number | null }
 const inputOf = (u: Tokens) => u.input_tokens + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
@@ -44,7 +45,7 @@ export function usageUsd(model: string, usage: Tokens & { iterations?: Array<Tok
 }
 
 /** Counts a token for every character (text uses far fewer) and full-length answers from both the model and its stand-in. */
-export const worstCaseUsd = (model: string, chars: number) => price(model, chars, MAX_OUTPUT) + price('', chars, MAX_OUTPUT);
+export const worstCaseUsd = (model: string, chars: number, maxOutput: number) => price(model, chars, maxOutput) + price('', chars, maxOutput);
 
 const SYSTEM = `Türkçe toplantı özetleri yazıyorsun. Sana bir toplantının konuşma tanımayla yazıya çevrilmiş metni verilecek. Özeti, toplantıya katılamamış bir iş arkadaşı bir dakikada okuyup ne olduğunu ve ne yapması gerektiğini anlayabilsin diye yaz.
 
@@ -65,11 +66,23 @@ Kurallar:
 const stamp = (ms: number) => { const s = Math.floor(ms / 1000); return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
 const plain = (value: string) => value.replace(/[<>]/g, ' ');
 
+const CORRECTING = `
+
+Önce metni düzelt, sonra özeti düzelttiğin metne göre yaz. Konuşma tanıma bazı sözcükleri yanlış duymuş olabilir: cümleye veya toplantının konusuna uymayan, kulağa benzer gelen başka bir sözcük.
+- conversation: Her söz sırası (#1, #2, …) için bir kayıt. turn o sıranın numarası, text düzeltilmiş ve okunur hale getirilmiş söz.
+- Düzeltmeden önce toplantının tamamını oku. Yanlış duyulmuş sözcüğü, toplantının geri kalanına göre ne olduğu anlaşılıyorsa doğrusuyla değiştir. Kişi adlarını konuşmacı adlarına ve terim listesine göre düzelt.
+- Ne dendiğinden emin değilsen sözü olduğu gibi bırak. Yeni bilgi ekleme. Sayıları, tarihleri ve olumlu ya da olumsuz anlamı yalnızca metnin başka bir yeri doğrusunu açıkça gösteriyorsa değiştir.
+- Noktalamayı ve yazımı düzelt; "ııı", "şey", "yani" gibi dolgu sözlerini, kekelemeleri ve aynı cümlenin tekrarını çıkar. Kişinin söylediklerini kısaltıp özetleme, kendi anlatımını ve söyleyiş biçimini koru.
+- Sıraları birleştirme, bölme ve bir kişinin sözünü başkasının sırasına yazma. Yalnızca anlamlı hiçbir şey söylenmemiş sıraları atla.`;
+
+/** The turns Claude corrects; undefined for a meeting too long for that. */
+const correctable = (segments: SummaryInput['segments']) => (segments.reduce((n, s) => n + s.text.length, 0) <= CONVERSATION_MAX_CHARS ? turnsOf(segments) : undefined);
+
 function userMessage({ title, startedAt, terms, segments }: SummaryInput) {
   const date = new Date(startedAt).toLocaleDateString('tr-TR', { day: 'numeric', month: 'long', year: 'numeric', weekday: 'long', timeZone: 'Europe/Istanbul' });
   return [
     `Toplantı adı: ${plain(title)}`, `Tarih: ${date}`, ...(terms.length ? [`Terimler: ${plain(terms.join(', '))}`] : []),
-    `<transkript>\n${segments.map((s) => `[${stamp(s.offsetMs)}] ${plain(s.speaker)}: ${plain(s.text)}`).join('\n')}\n</transkript>`, 'Bu toplantının özetini yaz.',
+    `<transkript>\n${turnsOf(segments).map((t, i) => `#${i + 1} [${stamp(t[0].offsetMs)}] ${plain(t[0].speaker)}: ${plain(t.map((s) => s.text).join(' '))}`).join('\n')}\n</transkript>`, 'Bu toplantının özetini yaz.',
   ].join('\n');
 }
 
@@ -78,15 +91,22 @@ export function claudeWriter({ apiKey, model, baseURL = 'https://api.anthropic.c
   // Retries happen through the summary queue, where each attempt is checked against the spending cap.
   // Only the given key and address are used, never other Anthropic settings found on the machine.
   const client = new Anthropic({ apiKey, authToken: null, baseURL, maxRetries: 0 });
+  const request = (input: SummaryInput) => {
+    const turns = correctable(input.segments);
+    const text = userMessage(input);
+    // The corrected conversation is about as long as the transcript; a character is at most about half a token.
+    return { turns, text, system: turns ? SYSTEM + CORRECTING : SYSTEM, schema: turns ? CONVERSATION_SCHEMA : SUMMARY_SCHEMA, maxOutput: 16_000 + (turns ? Math.ceil(text.length / 2) : 0) };
+  };
   return {
     model,
-    worstCaseUsd: (input) => worstCaseUsd(model, SYSTEM.length + userMessage(input).length + 2000),
+    worstCaseUsd: (input) => { const r = request(input); return worstCaseUsd(model, r.system.length + r.text.length + 2000, r.maxOutput); },
     async write(input, signal) {
+      const { turns, text, system, schema, maxOutput } = request(input);
       let message;
       try {
         message = await client.beta.messages.stream({
-          model, max_tokens: MAX_OUTPUT, system: SYSTEM, messages: [{ role: 'user', content: userMessage(input) }],
-          output_config: { effort: 'medium', format: { type: 'json_schema', schema: SUMMARY_SCHEMA } },
+          model, max_tokens: maxOutput, system, messages: [{ role: 'user', content: text }],
+          output_config: { effort: 'medium', format: { type: 'json_schema', schema } },
           // If the safety filter wrongly declines a meeting, Anthropic retries on its own stand-in model. Haiku has none.
           ...(model.startsWith('claude-haiku') ? {} : { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const }),
         }, { signal }).finalMessage();
@@ -97,7 +117,7 @@ export function claudeWriter({ apiKey, model, baseURL = 'https://api.anthropic.c
       }
       const usd = usageUsd(model, message.usage);
       if (message.stop_reason !== 'end_turn') throw new SummaryError(`Claude stopped early: ${message.stop_reason}`, { usd, retry: false });
-      const content = parseSummary(message.content.map((block) => (block.type === 'text' ? block.text : '')).join(''));
+      const content = parseSummary(message.content.map((block) => (block.type === 'text' ? block.text : '')).join(''), turns?.map(([first]) => ({ speaker: first.speaker, offsetMs: first.offsetMs })));
       if (!content) throw new SummaryError('Claude answered in an unexpected shape.', { usd, retry: false });
       return { content, usd, inputTokens: inputOf(message.usage), outputTokens: message.usage.output_tokens };
     },

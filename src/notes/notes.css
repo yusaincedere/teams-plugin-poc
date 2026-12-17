@@ -144,6 +144,9 @@
 
 /* Transcript */
 .notes .n-transcript { display: grid; gap: 16px; }
+.notes .n-summary .n-transcript { margin-top: 12px; }
+.notes .n-summary .n-turn { padding: 0; }
+.notes .n-summary .n-turn::before { content: none; }
 .notes .n-turn { display: grid; gap: 2px; }
 .notes .n-turn > div { display: flex; align-items: baseline; gap: 10px; }
 .notes .n-turn .n-who { font-weight: 600; }

@@ -173,3 +173,16 @@ test('spending is shown to admins only', { skip }, async () => {
   assert.deepEqual((await (await call('me', as('admin-user-0001'))).json()).summaryBudget, { model: 'stub-model', spentUsd: 0, capUsd: 5 });
   assert.equal((await (await call('me')).json()).summaryBudget, undefined);
 });
+
+test('attendees see each other\'s addresses for the mail draft, nobody else does', { skip }, async () => {
+  const mail = (who: typeof ada, address: string) => ({ ...who, 'x-dev-email': address });
+  const ece = as('ece-user-00001');
+  const s = await (await call('sessions', mail(ada, 'ada@example.test'), 'POST', { meetingKey: 'mail-meeting-01', title: 'Göç', noticeConfirmed: true })).json();
+  assert.deepEqual(s.emails, ['ada@example.test']);
+  await call(`sessions/${s.id}/participants`, mail(can, 'can@example.test'), 'POST', { consent: true });
+  await call(`sessions/${s.id}/attendance`, mail(ece, 'ece@example.test'), 'POST', {}); // only looking on
+  await call(`sessions/${s.id}/attendance`, ada, 'POST', {}); // a sign-in without an address doesn't erase it
+  assert.deepEqual((await get(s.id)).emails, ['ada@example.test', 'can@example.test', 'ece@example.test']);
+  assert.equal((await (await call(`sessions/${s.id}`, as('out-user-00001'))).json()).emails, undefined);
+  assert.ok(!JSON.stringify(await (await call('library')).json()).includes('@'), 'lists carry no addresses');
+});
