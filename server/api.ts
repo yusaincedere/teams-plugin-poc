@@ -14,6 +14,7 @@ import { JobQueue, type QueueStats } from './queue.ts';
 import { searchTerms } from './search.ts';
 import { claudeWriter } from './claude.ts';
 import { startSummarizer } from './summarizer.ts';
+import { others, parseReport, VOICE_WINDOW_MS, type StoredVoice } from './voices.ts';
 import { channel, countWorkers, DEFAULT_PREFIX, publish, renderMetrics } from './runtime.ts';
 
 /** Utterances quieter than this are silence (only reachable without the tab's speech detector). */
@@ -21,6 +22,8 @@ const SILENCE_RMS = 0.003;
 /** A recording without speech for this long was left running, e.g. the panel was closed without ending it. */
 /** Open panels check in every 15 seconds, or once a minute while Teams is hidden. */
 const ABANDONED_MS = 120_000;
+/** Panels wait a moment before sending a sentence (see micMap.ts) and say how long; more than this is not believed. */
+const MAX_WAIT_MS = 30_000;
 
 export interface ApiOptions {
   repo: Repo; redis: Redis; sub: Redis; queue: JobQueue; auth: Authenticate;
@@ -230,6 +233,19 @@ export function createNotesServer({ repo, redis, sub, queue, auth, keyPrefix = D
         await repo.audit({ userKey: me.userKey, action: 'download', sessionId: id, meetingKey: session.meetingKey });
         return send(res, 200, transcriptText(session, await repo.segments(id)), 'text/plain');
       }
+      // The mic map: this person's row in, everyone else's out. Only for people who accepted, and gone a minute after the last report.
+      if (action === 'voices' && req.method === 'POST') {
+        const body = await readJson(req);
+        const session = await repo.getSession(id);
+        const joined = session.participants.filter((p) => !p.leftAt);
+        if (!joined.some((p) => p.userKey === me.userKey)) throw new NotesError(403, 'No consent recorded for this participant.');
+        if (session.status === 'done') throw new NotesError(409, 'Session has ended.');
+        const key = `${keyPrefix}voices:${id}`;
+        const at = now().getTime();
+        await redis.multi().hset(key, me.userKey, JSON.stringify(parseReport(body, at))).pexpire(key, VOICE_WINDOW_MS).exec();
+        const rows = await redis.hgetall(key);
+        return send(res, 200, { others: others(joined.filter((p) => p.userKey !== me.userKey && rows[p.userKey]).map((p) => ({ name: p.name, voice: JSON.parse(rows[p.userKey]) as StoredVoice })), at) });
+      }
       if (action === 'utterances' && req.method === 'POST') {
         const body = await readBody(req, SAMPLE_RATE * 2 * MAX_UTTERANCE_SECONDS + 1024);
         const pcm = new Int16Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.length - (body.length % 2)));
@@ -237,13 +253,14 @@ export function createNotesServer({ repo, redis, sub, queue, auth, keyPrefix = D
         const session = await repo.getSession(id);
         const participant = checkUtterance(session, me.userKey, pcm.length, at);
         const level = rms(pcm);
+        const waited = Math.min(MAX_WAIT_MS, Math.max(0, Number(url.searchParams.get('waited')) || 0));
         if (level < SILENCE_RMS) return send(res, 202, { queued: false });
         const durationMs = Math.round((pcm.length / SAMPLE_RATE) * 1000);
         await repo.addPending(id);
         try {
           await queue.enqueue({
             sessionId: id, meetingKey: session.meetingKey, speakerKey: participant.userKey, speaker: participant.name,
-            offsetMs: utteranceOffsetMs(session, at, durationMs), durationMs, rms: level, audio: Buffer.from(pcm.buffer),
+            offsetMs: utteranceOffsetMs(session, new Date(at.getTime() - waited), durationMs), durationMs, rms: level, audio: Buffer.from(pcm.buffer),
           });
         } catch (error) {
           await repo.chunkDone(id, true);

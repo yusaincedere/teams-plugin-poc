@@ -217,3 +217,30 @@ test('the server ends a recording once its panels stop checking in, but not righ
     assert.equal(await status(open), 'recording');
   } finally { clearInterval(beat); otherSub.disconnect(); await new Promise((r) => other.close(r)); }
 });
+
+test('the mic map passes talking times between people who accepted, and to nobody else', { skip: !ready }, async () => {
+  const s = await (await json('/api/sessions', host, { meetingKey: 'meeting-key-voices', title: 'Harita', noticeConfirmed: true })).json();
+  const voices = (who: Record<string, string>, body: unknown) => json(`/api/sessions/${s.id}/voices`, who, body);
+  assert.equal((await voices(guest, { mic: 'on', spans: [] })).status, 403, 'has not accepted');
+  assert.deepEqual(await (await voices(host, { mic: 'on', onAgo: 100, spans: [[3000, 1000]] })).json(), { others: [] });
+  await json(`/api/sessions/${s.id}/participants`, guest, { consent: true });
+  const { others } = await (await voices(guest, { mic: 'off', spans: [] })).json();
+  assert.equal(others.length, 1);
+  assert.deepEqual([others[0].name, others[0].mic, Object.keys(others[0]).sort()], ['Host', 'on', ['mic', 'name', 'onAgo', 'spans']]);
+  const [from, to] = others[0].spans[0];
+  assert.equal(from - to, 2000);
+  assert.ok(to >= 1000 && to < 4000, String(to));
+  await json(`/api/sessions/${s.id}/leave`, host, {});
+  assert.deepEqual(await (await voices(guest, { mic: 'off', spans: [] })).json(), { others: [] }, 'someone who withdrew is off the map');
+  await json(`/api/sessions/${s.id}/control`, host, { action: 'stop' });
+});
+
+test('a sentence that waited for the mic map keeps its own time', { skip: !ready }, async () => {
+  const s = await (await json('/api/sessions', host, { meetingKey: 'meeting-key-waited', title: 'Zaman', noticeConfirmed: true })).json();
+  await sleep(2500);
+  await call(`/api/sessions/${s.id}/utterances?waited=1000`, host, { method: 'POST', body: speech(1), headers: { 'content-type': 'application/octet-stream' } });
+  let detail;
+  for (let i = 0; i < 100; i++) { detail = await (await json(`/api/sessions/${s.id}`, host)).json(); if (detail.segments.length) break; await sleep(50); }
+  assert.ok(detail.segments[0].offsetMs >= 400 && detail.segments[0].offsetMs < 1200, String(detail.segments[0].offsetMs));
+  await json(`/api/sessions/${s.id}/control`, host, { action: 'stop' });
+});

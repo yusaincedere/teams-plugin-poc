@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ApiError, type Api, type LibraryItem, type Me, type Session } from './api';
 import { clock, dayLabel, elapsed } from './format';
 import { signInError, type Identity } from './identity';
+import { currentMicMap, onMicMap, setMicMap } from './micMapStore';
 import { MicStreamer, micErrorText, type DetectMode, type MicPhase } from './mic';
 import { Reader } from './Reader';
 import { signalErrorText } from './speaking';
@@ -28,6 +29,7 @@ export function MeetingPanel({ api, identity, me, onDetectMode }: { api: Api; id
   const [micError, setMicError] = useState('');
   const [level, setLevel] = useState(0);
   const [uploadFailures, setUploadFailures] = useState(0);
+  const micMap = useSyncExternalStore(onMicMap, currentMicMap);
   const mic = useRef<MicStreamer | undefined>(undefined);
   const uploads = useRef(new Set<Promise<unknown>>());
   const meeting = identity.meetingKey;
@@ -93,17 +95,17 @@ export function MeetingPanel({ api, identity, me, onDetectMode }: { api: Api; id
   const sessionId = current?.id;
   useEffect(() => {
     if (!sessionId || !wantMic) return;
-    const streamer = new MicStreamer((pcm) => {
-      const upload = api.utterance(sessionId, pcm).catch(() => setUploadFailures((n) => n + 1));
+    const streamer = new MicStreamer((pcm, waited) => {
+      const upload = api.utterance(sessionId, pcm, waited).catch(() => setUploadFailures((n) => n + 1));
       uploads.current.add(upload);
       void upload.finally(() => uploads.current.delete(upload));
-    }, setLevel, followsMute ? teamsSpeaking : undefined);
+    }, setLevel, followsMute ? teamsSpeaking : undefined, (report) => api.voices(sessionId, report));
     mic.current = streamer;
     setMicPhase('starting');
     setMicError('');
     setUploadFailures(0);
-    streamer.start().then(() => { setMicPhase('live'); onDetectMode(streamer.mode); }, (e: unknown) => { setMicPhase('error'); setMicError(micErrorText(e)); });
-    return () => { void streamer.stop(); mic.current = undefined; setMicPhase('off'); setLevel(0); };
+    streamer.start().then(() => { setMicPhase('live'); onDetectMode(streamer.mode); setMicMap(streamer.map); }, (e: unknown) => { setMicPhase('error'); setMicError(micErrorText(e)); });
+    return () => { void streamer.stop(); mic.current = undefined; setMicPhase('off'); setLevel(0); setMicMap(undefined); };
     // Restart only when the session or consent changes, not on every poll.
   }, [api, sessionId, wantMic, followsMute, onDetectMode]);
 
@@ -156,6 +158,7 @@ export function MeetingPanel({ api, identity, me, onDetectMode }: { api: Api; id
         {micError ? <p className="n-alert">{micError}</p>
           : followsMute && teams.status === 'error' ? <p className="n-alert">{signalErrorText(teams.error)}</p>
           : <><div className="n-level" aria-hidden="true"><span style={{ transform: `scaleX(${Math.min(1, level * 4)})` }} /></div><p className="n-small n-muted">{micText}</p></>}
+        {micMap?.stranger && <p className="n-small n-muted" role="status">Paneli açık olmayan biri konuşuyor. Konuşması yazılmaz ve sessizdeki kişiler daha zor ayırt edilir. Herkes paneli açıp onay verirse kayıt daha doğru olur.</p>}
         {uploadFailures > 0 && <p className="n-small n-muted">{uploadFailures} konuşma parçası gönderilemedi.</p>}
       </div>}
 

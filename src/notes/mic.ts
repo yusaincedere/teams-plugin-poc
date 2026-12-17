@@ -1,7 +1,9 @@
 // Streams this participant's own microphone: Silero VAD in the tab finds speech, and only
 // finished utterances are sent. If the VAD cannot load, a loudness-based chunker takes over.
-// Inside a live meeting, speech Teams does not report (the person is muted) is replaced by silence first.
+// Inside a live meeting, speech Teams does not report (the person is muted) is replaced by silence first, and each
+// sentence is checked against the meeting's mic map (micMap.ts) before it leaves the tab.
 import { Chunker, RATE, rmsOf } from './chunker';
+import { judgeWith, MicMap, type Exchange } from './micMap';
 import { FRAME, Segmenter } from './segmenter';
 import { logSignal } from './signalLog';
 import { meterLevel, SpeakingGate, type SpeakingSignal } from './speaking';
@@ -9,6 +11,8 @@ import { createVad } from './vad';
 
 export type MicPhase = 'off' | 'starting' | 'live' | 'error';
 export type DetectMode = 'vad' | 'fallback';
+/** Enough to count as this person talking: a speech probability, or loudness when the speech detector is missing. */
+const TALKING = { prob: 0.4, rms: 0.01 };
 
 export class MicStreamer {
   private stream?: MediaStream;
@@ -18,19 +22,26 @@ export class MicStreamer {
   private pending = new Float32Array(FRAME);
   private filled = 0;
   private chain: Promise<void> = Promise.resolve();
-  private onUtterance: (pcm: Int16Array) => void;
+  private onUtterance: (pcm: Int16Array, waited: number) => void;
   private onLevel: (level: number) => void;
   private speaking?: SpeakingSignal;
-  private gate?: SpeakingGate<{ frame: Float32Array; prob: number }>;
+  private gate?: SpeakingGate<{ frame: Float32Array; prob: number; at: number }>;
+  private exchange?: Exchange;
+  private check?: ReturnType<typeof judgeWith>;
+  private checks = new Set<Promise<void>>();
+  /** When the audio now being cut into sentences was recorded. */
+  private heardAt = 0;
+  map?: MicMap;
   private unsubscribe?: () => void;
   private stopped = false;
   paused = false;
   mode: DetectMode = 'vad';
 
-  constructor(onUtterance: (pcm: Int16Array) => void, onLevel: (level: number) => void, speaking?: SpeakingSignal) {
+  constructor(onUtterance: (pcm: Int16Array, waited: number) => void, onLevel: (level: number) => void, speaking?: SpeakingSignal, exchange?: Exchange) {
     this.onUtterance = onUtterance;
     this.onLevel = onLevel;
     this.speaking = speaking;
+    this.exchange = exchange;
   }
 
   async start() {
@@ -44,12 +55,15 @@ export class MicStreamer {
       return undefined;
     });
     this.mode = vad ? 'vad' : 'fallback';
-    if (vad) this.segmenter = new Segmenter((pcm) => { logSignal(`SENT ${(pcm.length / RATE).toFixed(1)}s`); this.onUtterance(pcm); });
-    else this.chunker = new Chunker((pcm) => { logSignal(`SENT ${(pcm.length / RATE).toFixed(1)}s`); this.onUtterance(pcm); });
+    if (vad) this.segmenter = new Segmenter((pcm) => this.finished(pcm));
+    else this.chunker = new Chunker((pcm) => this.finished(pcm));
     const speaking = this.speaking;
     if (speaking) {
-      const gate = new SpeakingGate<{ frame: Float32Array; prob: number }>(({ frame, prob }, open) => this.accept(open ? frame : new Float32Array(frame.length), open ? prob : 0));
-      const follow = () => { logSignal(`TEAMS ${speaking.state.status} speaking=${speaking.state.speaking} ${speaking.state.error}`); gate.signal(speaking.state.speaking, performance.now()); };
+      const gate = new SpeakingGate<{ frame: Float32Array; prob: number; at: number }>(({ frame, prob, at }, open) => { this.heardAt = at; this.accept(open ? frame : new Float32Array(frame.length), open ? prob : 0); });
+      const map = this.exchange && new MicMap();
+      this.map = map;
+      this.check = map && judgeWith(map, this.exchange!);
+      const follow = () => { logSignal(`TEAMS ${speaking.state.status} speaking=${speaking.state.speaking} ${speaking.state.error}`); const now = performance.now(); gate.signal(speaking.state.speaking, now); map?.signal(speaking.state.speaking, now); };
       this.gate = gate;
       this.unsubscribe = speaking.subscribe(follow);
       follow();
@@ -94,13 +108,26 @@ export class MicStreamer {
   }
 
   private take(frame: Float32Array, prob: number, at: number) {
-    if (this.gate) this.gate.push({ frame, prob }, at);
+    if (this.map) {
+      this.map.hear(this.chunker ? rmsOf(frame) >= TALKING.rms : prob >= TALKING.prob, at);
+      void this.check!.share(at);
+    }
+    if (this.gate) this.gate.push({ frame, prob, at }, at);
     else this.accept(frame, prob);
   }
 
   private accept(frame: Float32Array, prob: number) {
     if (this.chunker) this.chunker.push(frame);
     else this.segmenter?.push(frame, prob);
+  }
+
+  private finished(pcm: Int16Array) {
+    const end = this.heardAt;
+    const send = () => { logSignal(`SENT ${(pcm.length / RATE).toFixed(1)}s`); this.onUtterance(pcm, end ? performance.now() - end : 0); };
+    if (!this.check) { send(); return; }
+    const check = this.check.allows({ start: end - (pcm.length / RATE) * 1000, end }).then((ok) => { if (ok) send(); else logSignal(`HELD BACK ${(pcm.length / RATE).toFixed(1)}s`); });
+    this.checks.add(check);
+    void check.finally(() => this.checks.delete(check));
   }
 
   setPaused(paused: boolean) {
@@ -122,6 +149,7 @@ export class MicStreamer {
     this.flush();
     await this.chain;
     this.unsubscribe?.();
+    const checks = Promise.all(this.checks);
     this.stream?.getTracks().forEach((track) => track.stop());
     void this.context?.close().catch(() => undefined);
     this.stream = undefined;
@@ -129,6 +157,7 @@ export class MicStreamer {
     this.segmenter = undefined;
     this.chunker = undefined;
     this.gate = undefined;
+    await checks;
   }
 }
 

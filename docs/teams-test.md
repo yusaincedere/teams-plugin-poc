@@ -63,7 +63,9 @@ From version 1.2.0, the app's icon in the left sidebar opens Toplantı Notları 
 Inside a live meeting the panel sends only speech that Teams itself reports (`registerSpeakingStateChangeHandler`); see `src/notes/speaking.ts`. Audio waits one second in the tab for that report, then is sent or dropped.
 
 - Measured once in Teams desktop, alone in the meeting: 89% of speech reported with the mic on, 0% while muted. Repeat it with "Mikrofon açık / kapalı testi" in the panel (test sign-in only).
-- The report covers every participant. Speech while muted can still get through when someone else is talking. Test this with a second participant.
+- The report covers every participant (confirmed 2026-12-17). So panels share when their own person talks, times only, and each works out whether its own mic is on: the *mic map*, `src/notes/micMap.ts`. A sentence is checked against it before it leaves the tab.
+- In simulated meetings where everyone has the panel open, the map let through 13–15% of muted speech over another speaker (without it: all) and lost 1–4% of real speech. With a speaker who has no panel: 31–35% let through, 5–12% lost; the panel then shows a notice.
+- It can't catch someone who mutes and at once talks over another person. **Ayarlar → Geliştirici araçları → Mikrofon haritası** shows the map live.
 - If Teams gives no report, nothing is transcribed. In a meeting's chat tab the microphone stays off. The Teams sidebar cannot follow the mute button, and the panel says so.
 - Needs the media package 1.3.0 or later (`OnlineMeetingIncomingAudio.Detect.Chat`).
 

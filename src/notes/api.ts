@@ -1,5 +1,6 @@
 // Client for the notes API (same origin under /api).
 import type { SummaryContent } from '../../server/summaryCore.ts';
+import type { OtherVoice, VoiceReport } from '../../server/voices.ts';
 import type { TokenSource } from './auth';
 
 export type Status = 'recording' | 'paused' | 'processing' | 'done';
@@ -58,7 +59,10 @@ export function createApi(auth: TokenSource) {
     /** Asks for a summary that is missing or failed. */
     summarize: (id: string) => post<Session>(`sessions/${id}/summary`, {}),
     remove: (id: string) => call<void>(`sessions/${id}`, { method: 'DELETE' }),
-    utterance: (id: string, pcm: Int16Array) => call<unknown>(`sessions/${id}/utterances`, { method: 'POST', body: pcm.slice().buffer }),
+    /** Shares when this person talked and returns the same for the others who accepted (see micMap.ts). */
+    voices: (id: string, report: VoiceReport) => post<{ others: OtherVoice[] }>(`sessions/${id}/voices`, report).then((r) => r.others),
+    /** `waited`: how long ago the sentence ended, so it lands at the right time. */
+    utterance: (id: string, pcm: Int16Array, waited = 0) => call<unknown>(`sessions/${id}/utterances?waited=${Math.round(waited)}`, { method: 'POST', body: pcm.slice().buffer }),
     transcript: (id: string) => call<string>(`sessions/${id}/transcript.txt`, {}, 'text'),
     glossary: () => call<{ terms: string[] }>('glossary'),
     setGlossary: (terms: string[]) => post<{ terms: string[] }>('glossary', { terms }, 'PUT'),

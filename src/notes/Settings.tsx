@@ -5,6 +5,7 @@ import type { Api, Me } from './api';
 import type { Identity } from './identity';
 import type { DetectMode } from './mic';
 import { JsonView } from './JsonView';
+import { currentMicMap } from './micMapStore';
 import { SignalTest } from './SignalTest';
 import { teamsSpeaking } from './teamsSpeaking';
 
@@ -31,6 +32,7 @@ function DeveloperTools({ api, identity, me: signedIn, detectMode }: { api: Api;
   const [context, setContext] = useState(identity.context);
   const [details, setDetails] = useState<unknown>(null);
   const [recording, setRecording] = useState<unknown>(null);
+  const [micMap, setMap] = useState<unknown>(() => currentMicMap()?.view() ?? null);
   const [test, setTest] = useState<boolean>();
   const inTeams = identity.mode === 'teams';
   useEffect(() => {
@@ -46,13 +48,15 @@ function DeveloperTools({ api, identity, me: signedIn, detectMode }: { api: Api;
       try { meetingDetails((error, result) => setDetails(error ? { error } : result)); } catch (e) { setDetails({ error: String(e) }); }
     }
     const timer = setInterval(load, 5000);
-    return () => clearInterval(timer);
+    const mapTimer = setInterval(() => setMap(currentMicMap()?.view() ?? null), 1000);
+    return () => { clearInterval(timer); clearInterval(mapTimer); };
   }, [api, identity, inTeams]);
   return <>
     <section className="n-tools">
       {inTeams && <p className="n-small n-muted">Adınız, e-postanız ve toplantı bağlantısı burada açıkça görünür. Ekran paylaşırken dikkat edin.</p>}
       {inTeams && <JsonView title="Teams context" value={context} />}
       {inTeams && identity.place === 'live' && <JsonView title="Toplantı bilgisi" value={details} />}
+      {inTeams && identity.place === 'live' && <JsonView title="Mikrofon haritası" value={micMap} />}
       {identity.place !== 'sidebar' && <JsonView title="Son kayıt" value={recording} />}
       <JsonView title="Sunucu" value={health} />
       <JsonView title="Oturum" value={me} />
